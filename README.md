@@ -43,10 +43,17 @@ Gitea/Forgejo → webhook → FastAPI (HMAC verify, return 200)
                     ┌─────────┼──────────┐
                     ↓         ↓          ↓
               Forge API    LLM API    Sandbox
-              (httpx)     (openai)    (DinD)
+              (httpx)     (pydantic-ai) (DinD)
 ```
 
 **Optional RAG pipeline:** Ingests repo code → AST-aware chunking → embeddings → ChromaDB → retrieved context injected into LLM prompts.
+
+**Agent capabilities:** Every LLM request uses the Pydantic AI runtime, which
+supports deferred Agent Skills, configured MCP servers, read-only Forge tools,
+and explicitly enabled installed-package plugins. Invalid extension configuration
+fails startup rather than selecting a fallback LLM path. See
+[docs/extensions.md](docs/extensions.md) for configuration, security boundaries,
+and examples.
 
 ## Configuration
 
@@ -103,7 +110,7 @@ LLM_CONTEXT_WINDOW=8192         # Match your model's context window
 
 ### Tips for Small Models
 
-- **Set `LLM_CONTEXT_WINDOW` accurately** — the bot auto-adjusts how much conversation history and file context it sends to the model based on this value
+- **Set `LLM_CONTEXT_WINDOW` accurately** — the bot auto-adjusts how much conversation history and file context it sends to the model based on this value, and rejects any single request whose input exceeds it
 - **Lower the temperature** — `0.1` reduces creative hallucination on smaller models
 - **Reduce `LLM_MAX_TOKENS`** — smaller models produce better, more focused output with lower limits
 - **Use Ollama's `num_ctx` parameter** — ensure Ollama allocates enough context: `ollama run gemma3:12b --num_ctx 8192`
@@ -115,6 +122,8 @@ LLM_CONTEXT_WINDOW=8192         # Match your model's context window
 forge_bot/
 ├── server.py          # FastAPI app, webhook endpoint, HMAC
 ├── config.py          # pydantic-settings config
+├── agent.py           # Pydantic AI runtime and read-only Forge tools
+├── extensions/        # Agent Skills, MCP servers, and opt-in plugins
 ├── router.py          # Event type → handler dispatch
 ├── models.py          # Pydantic models for webhook payloads
 ├── handlers/          # PR review, issue comment, assignment

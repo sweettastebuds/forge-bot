@@ -1,0 +1,146 @@
+# Agent extensions: skills, MCP, and plugins
+
+All LLM requests use one Pydantic AI `AgentRuntime`. There is no legacy
+OpenAI chat fallback. Skills, MCP servers, read-only Forge tools, and explicitly
+enabled plugins are registered as runtime capabilities; webhook handlers and
+comment posting remain in the existing handlers.
+
+## Skills
+
+A skill is a directory containing `SKILL.md`. The default `SKILLS_DIR` is
+`skills`; set it to another directory or an empty string to disable discovery.
+Discovery is recursive and only reads `SKILL.md` files.
+
+```text
+skills/
+  code-review/
+    SKILL.md
+  release-notes/
+    SKILL.md
+```
+
+The frontmatter follows the Agent Skill specification. `name` must match the
+parent directory, use lowercase alphanumeric/hyphen characters, and contain no
+leading, trailing, or consecutive hyphens. `description` is required. Optional
+fields include `license`, `compatibility`, `metadata`, and `allowed-tools`.
+`allowed-tools` is a space-separated string; because these skills are
+instruction-only, it is not used to execute scripts or grant executable tools.
+
+Skills are registered as deferred Pydantic AI capabilities. Their bodies are
+loaded on demand rather than added to every request. No skill script is run
+automatically.
+
+A skill can also be requested explicitly: in the comment that mentions the bot,
+write `/skill code-review` (using the configured `BOT_COMMAND_PREFIX`) to inject
+that skill's instructions eagerly. Only that comment is a command surface:
+
+- Quoted lines (`>`) and inline or fenced code in it are ignored.
+- A repeated name is loaded once.
+- Other text the bot reads (pull request descriptions, diffs, earlier
+  comments) is never scanned for `/skill`, so a diff that mentions the command
+  can neither load a skill nor abort a review.
+- An unknown name gets a reply listing the available skills, not a generic
+  failure message.
+
+## MCP servers
+
+Set `MCP_CONFIG_FILE` to a YAML or JSON file, or provide `MCP_SERVERS` as JSON for
+inline configuration. A file can contain a top-level `mcp_servers` list, a single
+server object, or a mapping keyed by server name.
+
+```yaml
+mcp_servers:
+  - name: local-search
+    command: /usr/local/bin/repo-mcp
+    args: ["--offline"]
+    env:
+      REPO_ROOT: /srv/repos
+    allowed_tools: ["search"]
+    defer_loading: true
+
+  - name: documentation
+    url: https://mcp.example.com/stream
+    headers:
+      Authorization: "Bearer replace-with-a-secret"
+    include_instructions: false
+```
+
+Exactly one of `command` or `url` is required for each server. stdio servers use
+`command`, `args`, optional `env`, and optional `cwd`; HTTP servers use `url` and
+optional `headers`. Other fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Include the server in the runtime; default `true`. |
+| `defer_loading` | Let the model load the server capability on demand. |
+| `include_instructions` | Include MCP server instructions; default `false` for untrusted servers. |
+| `allowed_tools` | Tool names exposed by this server. Omit it to expose every tool. |
+| `tool_prefix` | Override the model-facing tool namespace. |
+| `timeout` / `connect_timeout` | Read and initialization timeouts in seconds. |
+
+An explicit `allowed_tools: []` is rejected at startup. It is never read as
+"no restriction", which would silently expose every tool the server offers.
+
+Capability construction does not connect to a server or start a process. The
+runtime opens toolset connections when the agent starts and closes them on
+shutdown. stdio servers are started without `keep_alive`, so their subprocess
+stops when the runtime closes instead of outliving it. Server names are
+validated, and names that sanitize to the same MCP capability ID are rejected.
+
+Secrets stay in configuration or environment values. Diagnostics report field
+names and validation messages, not header values, environment values, or raw
+validation input. This holds for inline `MCP_SERVERS` as well: invalid settings
+stop startup with a `ConfigurationError` that names the invalid fields. YAML
+read errors report the OS error; parse errors report `invalid YAML` without
+echoing file contents. A plugin that raises during registration is reported by
+exception type only. Do not put credentials in logs or share a configuration
+file containing them.
+
+## Plugins
+
+Plugins are optional, installed Python packages. They are **not** discovered from
+a repository directory and are **not** imported unless explicitly enabled.
+
+Declare an entry point in the plugin package:
+
+```toml
+[project.entry-points."forge_bot.plugins"]
+my_extension = "my_extension:register"
+```
+
+The entry point resolves to `register(ctx)` (or a module containing that
+function). Set `ENABLED_PLUGINS=my_extension` to opt in. The context provides:
+
+- `register_capability(capability)` for a Pydantic AI capability bundle.
+- `register_tool(tool, id=..., description=..., defer_loading=...)` for one tool.
+- `register_skill(path)` for a bundled skill directory, validated like any other
+  skill.
+
+Plugins are arbitrary trusted Python code. Install them only from sources you
+trust, and keep the enable list small. A plugin must not be treated as a safe
+sandbox merely because it is explicitly enabled.
+
+## Forge tools and startup behavior
+
+When a Forge client is available, the runtime exposes read-only tools for file
+content, repository trees, commits, pull request diffs, and changed-file metadata.
+Paths must be relative and cannot contain `..`; commit SHAs are validated. File,
+tree, diff, request, and tool-call limits bound the data and agent loop.
+`LLM_CONTEXT_WINDOW` caps the input of each request, measured per request, so a
+multi-step tool run is not cut short by a cumulative total. Comment posting
+remains in the existing handlers rather than being exposed to the model.
+
+Invalid skills, MCP configuration, plugins, or capability IDs fail startup with
+a sanitized `ExtensionError`. The server logs the extension error type, closes
+the Forge client, and aborts startup; it never silently selects another LLM API.
+`AGENT_ENABLED` is a deprecated compatibility setting and has no effect.
+
+## Verification
+
+```bash
+pytest
+ruff check forge_bot/ tests/
+```
+
+The test suite includes a real stdio MCP server integration test, skill and plugin
+validation tests, Forge tool tests, and the existing webhook/handler suite.
