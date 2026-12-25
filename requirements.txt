@@ -7,9 +7,14 @@ pydantic-settings>=2.7.0
 
 # LLM
 openai>=1.60.0
+pydantic-ai-slim[openai,mcp]==2.84.0
+PyYAML>=6.0
 
 # Templating
 jinja2>=3.1.0
+
+# Comment parsing (bot commands are read from Markdown prose)
+markdown-it-py>=3.0,<5
 
 # Docker (sandbox)
 docker>=7.0.0
