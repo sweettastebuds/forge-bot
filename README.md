@@ -46,7 +46,7 @@ Gitea/Forgejo → webhook → FastAPI (HMAC verify, return 200)
               (httpx)     (pydantic-ai) (DinD)
 ```
 
-**Optional RAG pipeline:** Ingests repo code → AST-aware chunking → embeddings → ChromaDB → retrieved context injected into LLM prompts.
+**Optional RAG:** Retrieves matching pieces of a repository's own code as context for answers and reviews. It is off by default, a repository is indexed only by the `/index` command, and the shipped image cannot run it. See [docs/rag.md](docs/rag.md).
 
 **Agent capabilities:** Every LLM request uses the Pydantic AI runtime, which
 supports deferred Agent Skills, configured MCP servers, read-only Forge tools,
@@ -73,7 +73,7 @@ All config via environment variables. See `.env.example` for the full list.
 | `LLM_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible endpoint |
 | `LLM_MODEL` | `gpt-4o` | Model name |
 | `SANDBOX_ENABLED` | `true` | Enable `/run` code execution |
-| `RAG_ENABLED` | `false` | Enable codebase-aware context |
+| `RAG_ENABLED` | `false` | Use an index built by `/index` as context for answers and reviews. See [docs/rag.md](docs/rag.md) |
 
 ## Local Models (Ollama)
 
