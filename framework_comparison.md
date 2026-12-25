@@ -3,7 +3,7 @@
 **Date:** 2026-12-25  
 **Scope:** Pydantic AI, LangGraph, CrewAI, Microsoft Agent Framework, and archived AutoGen  
 **Method:** Official documentation, package-registry metadata, repository metadata, and inspection of the current forge-bot runtime  
-**Evidence limit:** Documentation and local code inspection only; no prototype, performance benchmark, or live framework migration was performed
+**Evidence limit:** Documentation, package metadata, local code inspection, and a passing scratch Python 3.12 capability prototype. Live model calls, Gitea integration, container execution, and performance benchmarks remain unverified
 
 ## Recommendation
 
@@ -18,7 +18,7 @@ This is a migration-fit recommendation, not a claim that other frameworks lack M
 | Candidate | Current status and evidence | Fit for forge-bot | Material caveats |
 | --- | --- | --- | --- |
 | Pydantic AI 2.84.0 | Current PyPI release; current forge-bot runtime | Lowest migration risk; native async/Pydantic model integration and capability-based skills, MCP, and executable plugins | Custom RAG and DinD orchestration remain application integrations; real-repository live run is still pending |
-| Microsoft Agent Framework 1.29.0 | Active repository (`archived=false`, updated 2026-12-24); current PyPI release | Strong candidate for a full rewrite because it documents skills with executable scripts, MCP, RAG providers, and containerized shell tools | Python vector-store APIs are experimental; Chroma is listed through Semantic Kernel rather than a native connector; `DockerShellTool` is beta and has no dedicated runnable sample in the reviewed docs |
+| Microsoft Agent Framework 1.29.0 | Active repository (`archived=false`, updated 2026-12-24); current PyPI release | Strong candidate for a full rewrite because it documents skills with executable scripts, MCP, RAG providers, and containerized shell tools | Python vector-store APIs are experimental; Chroma is listed through Semantic Kernel rather than a native connector; `DockerShellTool` is beta. Scratch tests passed for agent execution, skill/script execution, local MCP stdio, and Docker argv construction; live model, Gitea, and container execution remain untested |
 | LangGraph 1.3.6 | Current PyPI release | Stateful graph orchestration; Chroma is available through the official `langchain-chroma` integration | Lower-level runtime; no equivalent executable-plugin model was established in this bounded review; webhook handling remains application-owned |
 | CrewAI 1.15.54 | Current PyPI release; PyPI metadata includes MCP and Chroma extras | MCP and retrieval integrations are available | Documented skills are instruction-oriented; executable entry-point plugin parity and sandbox controls were not established |
 | AutoGen AgentChat 0.7.5 | Repository is archived; official docs explicitly advise against production use | Do not select for a new production rewrite | MCP and experimental Docker extensions do not change the maintenance-status disqualifier |
@@ -51,6 +51,6 @@ The comparison intentionally covers the candidates above. OpenAI Swarm and other
 - AutoGen status: https://microsoft.github.io/autogen/stable/ and https://api.github.com/repos/microsoft/autogen
 - Agent Framework repository status: https://api.github.com/repos/microsoft/agent-framework
 
-## Decision still required
+## Final framework decision
 
-The user must choose between keeping Pydantic AI for the lower-risk increment and switching to Microsoft Agent Framework for a more framework-native full rewrite. The choice should be followed by a prototype and the real-repository live run; neither has been performed for a framework switch.
+On 2026-12-25 the user decided to **keep Pydantic AI for this increment** and implement the four README behaviours in the existing service layer. The Microsoft Agent Framework prototype remains isolated in scratch; no production migration has been performed. A future full rewrite remains contingent on live-model, Gitea, and sandbox validation.
