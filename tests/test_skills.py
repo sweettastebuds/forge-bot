@@ -204,6 +204,25 @@ def test_unknown_skill_reply_names_a_mistyped_but_plain_name() -> None:
         SkillRegistry([]).get("code_review")
 
 
+def test_unknown_skill_error_names_the_requested_name() -> None:
+    """A caller leaves the unknown names out and asks again, so it needs them."""
+    with pytest.raises(UnknownSkillError) as error:
+        SkillRegistry([]).get("missing")
+
+    assert error.value.names == ("missing",)
+
+
+def test_unknown_skill_request_reports_every_unknown_name() -> None:
+    """One error names them all, so one retry is enough for any number."""
+    with pytest.raises(UnknownSkillError) as error:
+        SkillRegistry([]).prompt_with_requested_skills(
+            "System", ["first", "Second", "FIRST"]
+        )
+
+    assert error.value.names == ("first", "second")
+    assert str(error.value) == "Unknown skill 'first', 'second'; available skills: none"
+
+
 @pytest.mark.parametrize(
     "name", ["@alice", "[x](https://evil.example)", "<b>x</b>", "`x`", "a" * 5000]
 )

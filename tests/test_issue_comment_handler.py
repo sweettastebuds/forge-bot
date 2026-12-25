@@ -255,7 +255,7 @@ async def test_handle_replies_with_available_skills_for_unknown_skill(
     mock_llm: AsyncMock,
     settings: Settings,
 ):
-    """An unknown skill gets a usable reply, not the generic failure message."""
+    """An error that names no skill cannot be left out: its message is the reply."""
     mock_llm.chat.side_effect = UnknownSkillError(
         "Unknown skill 'missing'; available skills: code-review"
     )
@@ -269,8 +269,66 @@ async def test_handle_replies_with_available_skills_for_unknown_skill(
     )
 
 
-async def test_handle_posts_unknown_skill_reply_from_real_runtime(settings: Settings):
-    """End to end: the runtime's error for an unknown skill becomes the comment."""
+async def test_handle_answers_without_an_unknown_skill_and_notes_it_on_top(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    """A mistyped skill name is a usage question: answer anyway, and say so first."""
+    mock_llm.chat.side_effect = [
+        UnknownSkillError(
+            "Unknown skill 'missing'; available skills: code-review", names=("missing",)
+        ),
+        "The answer.",
+    ]
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle(
+        _make_event(comment_body="@forge-bot /skill missing /skill code-review why?")
+    )
+
+    assert mock_llm.chat.await_count == 2
+    assert mock_llm.chat.await_args_list[1].kwargs["requested_skills"] == ["code-review"]
+    mock_forge.post_comment.assert_awaited_once_with(
+        "owner",
+        "repo",
+        5,
+        "> **Note:** Unknown skill 'missing'; available skills: code-review."
+        "\n\nThe answer.",
+    )
+
+
+async def test_handle_keeps_every_fetch_round_after_an_unknown_skill(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    """Nothing was asked of the model yet, so the retry costs no fetch round."""
+    mock_llm.chat.side_effect = [
+        UnknownSkillError(
+            "Unknown skill 'missing'; available skills: none", names=("missing",)
+        ),
+        "[FETCH: src/main.py]",
+        "[FETCH: src/util.py]",
+        "The answer.",
+    ]
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle(_make_event(comment_body="@forge-bot /skill missing investigate"))
+
+    assert mock_llm.chat.await_count == 4
+    mock_forge.post_comment.assert_awaited_once_with(
+        "owner",
+        "repo",
+        5,
+        "> **Note:** Unknown skill 'missing'; available skills: none.\n\nThe answer.",
+    )
+
+
+async def test_handle_posts_the_note_above_the_answer_from_the_real_runtime(
+    settings: Settings,
+):
+    """End to end: the note the registry writes sits above the model's answer."""
     forge = AsyncMock()
     forge.get_issue_comments.return_value = []
     forge.get_repo_tree.return_value = []
@@ -282,13 +340,18 @@ async def test_handle_posts_unknown_skill_reply_from_real_runtime(settings: Sett
     )
 
     try:
-        await handler.handle(_make_event(comment_body="@forge-bot /skill missing please"))
+        await handler.handle(
+            _make_event(comment_body="@forge-bot /skill <b>@everyone</b> please")
+        )
     finally:
         await runtime.close()
 
-    forge.post_comment.assert_awaited_once_with(
-        "owner", "repo", 5, "Unknown skill 'missing'; available skills: none"
+    reply = forge.post_comment.await_args.args[3]
+    assert reply.startswith(
+        "> **Note:** Unknown skill (the name is not a valid skill name); "
+        "available skills: none.\n\n"
     )
+    assert reply.split("\n\n", 1)[1]  # the question is still answered
 
 
 async def test_handle_logs_on_post_comment_failure(

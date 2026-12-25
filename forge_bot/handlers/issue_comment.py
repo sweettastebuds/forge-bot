@@ -463,7 +463,10 @@ class IssueCommentHandler(BaseHandler):
             event.comment.body,
             self.settings.bot_command_prefix,
         )
-        for round_num in range(_MAX_FETCH_ROUNDS + 1):
+        # Opens the reply when a requested skill is not registered.
+        note = ""
+        round_num = 0
+        while True:
             system_prompt = self.render_template(
                 "issue_respond.j2",
                 repo_full_name=event.repository.full_name,
@@ -481,20 +484,30 @@ class IssueCommentHandler(BaseHandler):
             user_message = event.comment.body
 
             try:
-                reply = await self.llm.chat(
+                reply = note + await self.llm.chat(
                     system_prompt,
                     user_message,
                     context=context,
                     requested_skills=requested_skills,
                 )
             except UnknownSkillError as exc:
-                # A mistyped skill name is a usage question, not an outage.
+                if note or not exc.names:
+                    # The names cannot be left out: the message is the reply.
+                    return note + str(exc)
+                # A mistyped skill name is a usage question, not an outage: the
+                # unknown skills are left out and named once, above the answer.
+                # The registry refuses them before the request is built, so
+                # nothing was asked of the model and this round is still whole.
                 logger.info(
                     "Unknown skill requested in %s#%d",
                     event.repository.full_name,
                     issue_num,
                 )
-                return str(exc)
+                note = f"> **Note:** {exc}.\n\n"
+                requested_skills = [
+                    name for name in requested_skills if name.lower() not in exc.names
+                ]
+                continue
             except Exception:
                 log_exception(
                     logger,
@@ -562,8 +575,7 @@ class IssueCommentHandler(BaseHandler):
                 round_num + 1,
                 new_files,
             )
-
-        return reply  # pragma: no cover — safety fallback
+            round_num += 1
 
     # --- Context gathering methods ---
 

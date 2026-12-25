@@ -32,7 +32,17 @@ class SkillError(ExtensionError):
 
 
 class UnknownSkillError(SkillError):
-    """Raised when a caller names a skill that is not registered."""
+    """Raised when a caller names a skill that is not registered.
+
+    ``names`` holds every requested name that is not registered, as the
+    registry received them, so a caller can leave them out and ask again. It is
+    untrusted text: a public reply repeats a name only through the message,
+    which echoes one only in a plain, plausible form.
+    """
+
+    def __init__(self, message: str, *, names: Iterable[str] = ()) -> None:
+        super().__init__(message)
+        self.names = tuple(names)
 
 
 _NAME_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -327,10 +337,15 @@ class SkillRegistry:
         try:
             return self._skills[name]
         except KeyError:
-            available = ", ".join(self._skills) or "none"
-            raise UnknownSkillError(
-                f"Unknown skill {_display_name(name)}; available skills: {available}"
-            ) from None
+            raise self._unknown([name]) from None
+
+    def _unknown(self, names: Iterable[str]) -> UnknownSkillError:
+        """Return the error for requested names, none of which is registered."""
+        available = ", ".join(self._skills) or "none"
+        listed = ", ".join(_display_name(name) for name in names)
+        return UnknownSkillError(
+            f"Unknown skill {listed}; available skills: {available}", names=names
+        )
 
     def catalog(self) -> str:
         """Return the small metadata index sent to the model."""
@@ -353,6 +368,12 @@ class SkillRegistry:
         names = list(dict.fromkeys(name.lower() for name in requested_skills))
         if not names:
             return system_prompt
+
+        # Every unknown name is reported at once, before any skill is loaded,
+        # so a caller can leave them all out and ask again in one step.
+        unknown = [name for name in names if name not in self._skills]
+        if unknown:
+            raise self._unknown(unknown) from None
 
         sections = [system_prompt.rstrip()]
         for name in names:

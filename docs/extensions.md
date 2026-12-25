@@ -39,8 +39,10 @@ that skill's instructions eagerly. Only that comment is a command surface:
 - Other text the bot reads (pull request descriptions, diffs, earlier
   comments) is never scanned for `/skill`, so a diff that mentions the command
   can neither load a skill nor abort a review.
-- An unknown name gets a reply listing the available skills, not a generic
-  failure message.
+- An unknown name does not cost the answer. It is left out, every requested
+  skill that is installed still loads, and the reply opens with a note naming
+  the unknown name and the available skills. The note repeats a name only when
+  it is plain text, so a pasted mention or markup is never echoed.
 
 ## MCP servers
 
