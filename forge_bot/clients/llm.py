@@ -1,28 +1,28 @@
-"""Thin async wrapper around the OpenAI-compatible chat completions API."""
+"""LLM client facade backed exclusively by Pydantic AI's agent runtime."""
 
 import asyncio
-import logging
+from collections.abc import Mapping, Sequence
 
-from openai import AsyncOpenAI
-
+from forge_bot.agent import AgentRuntime
+from forge_bot.clients.forge import ForgeClient
 from forge_bot.config import Settings
-
-logger = logging.getLogger("forge_bot.clients.llm")
 
 
 class LLMClient:
-    """AsyncOpenAI wrapper with concurrency control via asyncio.Semaphore."""
+    """Serialize requests and delegate every call to one agent runtime."""
 
-    def __init__(self, settings: Settings) -> None:
-        self._client = AsyncOpenAI(
-            api_key=settings.llm_api_key,
-            base_url=settings.llm_base_url,
-            timeout=float(settings.llm_timeout),
-        )
-        self._model = settings.llm_model
-        self._temperature = settings.llm_temperature
-        self._max_tokens = settings.llm_max_tokens
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        forge_client: ForgeClient | None = None,
+        agent_runtime: AgentRuntime | None = None,
+    ) -> None:
+        self._settings = settings
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrent)
+        if agent_runtime is None:
+            agent_runtime = AgentRuntime(settings, forge_client=forge_client)
+        self._agent_runtime = agent_runtime
 
     async def chat(
         self,
@@ -31,27 +31,27 @@ class LLMClient:
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        context: Mapping[str, str] | None = None,
+        requested_skills: Sequence[str] = (),
     ) -> str:
-        """Send a chat completion request and return the assistant's reply.
+        """Run a chat request through the Pydantic AI runtime.
 
-        Blocks on the semaphore to respect LLM_MAX_CONCURRENT.
+        ``user_message`` is untrusted content; skills load only through
+        ``requested_skills``, which callers fill from the user's own command.
         """
         async with self._semaphore:
-            effective_tokens = max_tokens or self._max_tokens
-            logger.debug("LLM request: model=%s tokens=%d", self._model, effective_tokens)
-            response = await self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=temperature if temperature is not None else self._temperature,
-                max_tokens=max_tokens or self._max_tokens,
+            return await self._agent_runtime.run(
+                system_prompt,
+                user_message,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                context=context,
+                requested_skills=requested_skills,
             )
-            content = response.choices[0].message.content or ""
-            logger.debug("LLM response: %d chars", len(content))
-            return content
 
     async def close(self) -> None:
-        """Close the underlying HTTP client."""
-        await self._client.close()
+        """Close tool connections owned by the runtime."""
+        await self._agent_runtime.close()
+
+
+__all__ = ["LLMClient"]

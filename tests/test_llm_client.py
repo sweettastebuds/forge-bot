@@ -1,82 +1,93 @@
-"""Tests for forge_bot.clients.llm."""
+"""Tests for the single-runtime LLM client facade."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import cast
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic_ai.models.test import TestModel
 
+from forge_bot.agent import AgentRuntime
+from forge_bot.clients.forge import ForgeClient
 from forge_bot.clients.llm import LLMClient
 from forge_bot.config import Settings
 
 
+class _FakeRuntime:
+    def __init__(self) -> None:
+        self.run = AsyncMock(return_value="agent reply")
+        self.close = AsyncMock()
+
+
 @pytest.fixture
-def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
-    monkeypatch.setenv("FORGE_INSTANCE_URL", "https://gitea.example.com")
-    monkeypatch.setenv("FORGE_API_TOKEN", "test-token")
-    monkeypatch.setenv("FORGE_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("LLM_API_KEY", "test-llm-key")
-    monkeypatch.setenv("LLM_BASE_URL", "https://api.example.com/v1")
-    monkeypatch.setenv("LLM_MODEL", "test-model")
-    monkeypatch.setenv("LLM_MAX_CONCURRENT", "2")
-    return Settings()
+def settings() -> Settings:
+    return Settings.model_validate(
+        {
+            "forge_instance_url": "https://gitea.example.com",
+            "forge_api_token": "test-token",
+            "forge_webhook_secret": "test-secret",
+            "llm_api_key": "test-llm-key",
+            "skills_dir": "",
+            "agent_enabled": False,
+        }
+    )
 
 
-def _mock_completion(content: str) -> MagicMock:
-    """Build a mock ChatCompletion response."""
-    choice = MagicMock()
-    choice.message.content = content
-    resp = MagicMock()
-    resp.choices = [choice]
-    return resp
+async def test_chat_uses_injected_agent_runtime(settings: Settings) -> None:
+    runtime = _FakeRuntime()
+    client = LLMClient(settings, agent_runtime=cast(AgentRuntime, runtime))
+
+    result = await client.chat(
+        "System",
+        "Hello",
+        temperature=0.9,
+        max_tokens=100,
+        context={"owner": "acme"},
+    )
+
+    assert result == "agent reply"
+    runtime.run.assert_awaited_once_with(
+        "System",
+        "Hello",
+        temperature=0.9,
+        max_tokens=100,
+        context={"owner": "acme"},
+        requested_skills=(),
+    )
+    await client.close()
+    runtime.close.assert_awaited_once()
 
 
-async def test_chat_returns_response(settings: Settings):
-    mock_create = AsyncMock(return_value=_mock_completion("Hello!"))
-    with patch("forge_bot.clients.llm.AsyncOpenAI") as mock_cls:
-        mock_cls.return_value.chat.completions.create = mock_create
-        mock_cls.return_value.close = AsyncMock()
+async def test_chat_forwards_requested_skills(settings: Settings) -> None:
+    runtime = _FakeRuntime()
+    client = LLMClient(settings, agent_runtime=cast(AgentRuntime, runtime))
 
-        client = LLMClient(settings)
-        result = await client.chat("You are helpful.", "Hi there")
+    await client.chat("System", "Hello", requested_skills=["code-review"])
+
+    await_args = runtime.run.await_args
+    assert await_args is not None
+    assert await_args.kwargs["requested_skills"] == ["code-review"]
+
+
+async def test_runtime_is_created_even_when_legacy_flag_is_false(
+    settings: Settings,
+) -> None:
+    runtime = _FakeRuntime()
+    forge = object()
+    with patch("forge_bot.clients.llm.AgentRuntime", return_value=runtime) as runtime_type:
+        client = LLMClient(settings, forge_client=cast(ForgeClient, forge))
+        await client.chat("System", "Hello")
         await client.close()
 
-    assert result == "Hello!"
-    mock_create.assert_awaited_once()
-    call_kwargs = mock_create.call_args.kwargs
-    assert call_kwargs["model"] == "test-model"
-    assert call_kwargs["messages"][0]["role"] == "system"
-    assert call_kwargs["messages"][1]["role"] == "user"
+    runtime_type.assert_called_once_with(settings, forge_client=forge)
+    runtime.run.assert_awaited_once()
+    runtime.close.assert_awaited_once()
 
 
-async def test_chat_uses_custom_temperature(settings: Settings):
-    mock_create = AsyncMock(return_value=_mock_completion("OK"))
-    with patch("forge_bot.clients.llm.AsyncOpenAI") as mock_cls:
-        mock_cls.return_value.chat.completions.create = mock_create
-        mock_cls.return_value.close = AsyncMock()
+async def test_client_runs_through_pydantic_ai_test_model(settings: Settings) -> None:
+    runtime = AgentRuntime(settings, model=TestModel(call_tools=[]))
+    client = LLMClient(settings, agent_runtime=runtime)
 
-        client = LLMClient(settings)
-        await client.chat("sys", "usr", temperature=0.9, max_tokens=100)
+    try:
+        assert await client.chat("System", "Hello") == "success (no tool calls)"
+    finally:
         await client.close()
-
-    call_kwargs = mock_create.call_args.kwargs
-    assert call_kwargs["temperature"] == 0.9
-    assert call_kwargs["max_tokens"] == 100
-
-
-async def test_chat_handles_empty_content(settings: Settings):
-    mock_create = AsyncMock(return_value=_mock_completion(None))
-    with patch("forge_bot.clients.llm.AsyncOpenAI") as mock_cls:
-        mock_cls.return_value.chat.completions.create = mock_create
-        mock_cls.return_value.close = AsyncMock()
-
-        client = LLMClient(settings)
-        # None content should be coerced to empty string.
-        choice = MagicMock()
-        choice.message.content = None
-        resp = MagicMock()
-        resp.choices = [choice]
-        mock_create.return_value = resp
-
-        result = await client.chat("sys", "usr")
-        await client.close()
-
-    assert result == ""
