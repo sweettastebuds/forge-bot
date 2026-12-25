@@ -633,7 +633,7 @@ services:
       - SANDBOX_PREPULL_IMAGES=${SANDBOX_PREPULL_IMAGES:-python,node}
     volumes:
       - forge-data:/data
-      - dind-certs:/certs/client:ro
+      - dind-certs:/certs:ro
       # Optional: custom sandbox image registry
       # - ./sandbox-images.json:/app/config/sandbox-images.json:ro
     depends_on:
@@ -647,6 +647,8 @@ services:
     restart: unless-stopped
     environment:
       - DOCKER_TLS_CERTDIR=/certs
+      # DOCKER_HOST uses the Compose service name in the certificate SAN.
+      - DOCKER_TLS_SAN=DNS:dind
     volumes:
       - dind-certs:/certs
       - dind-storage:/var/lib/docker

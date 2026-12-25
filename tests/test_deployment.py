@@ -126,6 +126,25 @@ def test_compose_mounts_skills_and_operator_config_where_the_settings_point() ->
     assert (ROOT / "config" / "README.md").is_file()
 
 
+def test_dind_client_certificates_are_mounted_at_the_sdk_path() -> None:
+    """The DinD volume already contains client/, ca/, and server/."""
+    service = _compose()["services"]["forge-bot"]
+
+    # Mounting the whole volume at /certs/client would nest the PEM files one
+    # directory too deep for docker.from_env(), which reads DOCKER_CERT_PATH.
+    assert "dind-certs:/certs:ro" in service["volumes"]
+    assert "DOCKER_CERT_PATH=/certs/client" in service["environment"]
+
+
+def test_dind_certificate_sans_include_the_compose_service_name() -> None:
+    """TLS verification must use the same hostname as DOCKER_HOST."""
+    host = _container_environment()["DOCKER_HOST"]
+    hostname = host.split("://", 1)[1].split(":", 1)[0]
+
+    dind_environment = _compose()["services"]["dind"]["environment"]
+    assert f"DOCKER_TLS_SAN=DNS:{hostname}" in dind_environment
+
+
 def test_mcp_example_loads_and_the_filled_in_copy_is_ignored() -> None:
     """The operator copies the example; the copy can hold credentials."""
     servers = load_mcp_configs([], str(ROOT / "config" / "mcp.example.yaml"))

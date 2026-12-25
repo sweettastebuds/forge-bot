@@ -52,7 +52,7 @@ services:
       - DOCKER_CERT_PATH=/certs/client
     volumes:
       - forge-data:/data
-      - dind-certs:/certs/client:ro
+      - dind-certs:/certs:ro
       # Agent Skills and operator configuration, read-only. Both directories
       # ship with the repository; see skills/README.md and config/README.md.
       - ./skills:/app/skills:ro
@@ -68,6 +68,8 @@ services:
     restart: unless-stopped
     environment:
       - DOCKER_TLS_CERTDIR=/certs
+      # DOCKER_HOST uses the Compose service name in the certificate SAN.
+      - DOCKER_TLS_SAN=DNS:dind
     volumes:
       - dind-certs:/certs
       - dind-storage:/var/lib/docker
