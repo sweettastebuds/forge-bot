@@ -1,0 +1,13 @@
+# The image copies only what is let back in below. Everything else in the
+# checkout, including .env and .venv, stays out of the build context.
+*
+!requirements.txt
+!requirements-plugins.txt
+!forge_bot/
+!forge_bot/**
+!prompts/
+!prompts/**
+
+# Bytecode is not source.
+**/__pycache__
+**/*.pyc

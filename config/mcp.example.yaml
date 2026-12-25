@@ -1,0 +1,19 @@
+# Copy this file to mcp.yaml, which git ignores, and replace both servers with
+# your own. Then set MCP_CONFIG_FILE=/app/config/mcp.yaml in .env.
+#
+# Commands, arguments, and working directories run inside the forge-bot
+# container. A field reference is in docs/extensions.md.
+mcp_servers:
+  - name: local-search
+    command: /usr/local/bin/repo-mcp
+    args: ["--offline"]
+    env:
+      REPO_ROOT: /srv/repos
+    allowed_tools: ["search"]
+    defer_loading: true
+
+  - name: documentation
+    url: https://mcp.example.com/stream
+    headers:
+      Authorization: "Bearer replace-with-a-secret"
+    include_instructions: false

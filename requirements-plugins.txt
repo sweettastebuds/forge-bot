@@ -1,0 +1,7 @@
+# Python packages that provide forge_bot.plugins entry points. The image
+# installs this file so that a plugin can be present for ENABLED_PLUGINS to
+# load. It is empty by default: a plugin runs only when it is both installed
+# here and named in ENABLED_PLUGINS.
+#
+# Plugins are arbitrary trusted code. Install them only from sources you
+# trust; see docs/extensions.md.

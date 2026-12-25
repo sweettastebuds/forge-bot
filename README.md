@@ -75,6 +75,21 @@ All config via environment variables. See `.env.example` for the full list.
 | `SANDBOX_ENABLED` | `true` | Enable `/run` code execution |
 | `RAG_ENABLED` | `false` | Use an index built by `/index` as context for answers and reviews. See [docs/rag.md](docs/rag.md) |
 
+### Skills, MCP servers and plugins
+
+The Pydantic AI runtime can use Agent Skills, MCP servers, and installed
+plugins. All three stay off until configured.
+
+| To use | What to do |
+|--------|------------|
+| Agent Skills | Put each skill in `skills/` as a directory with a `SKILL.md`. The directory is mounted into the container |
+| MCP servers | Copy `config/mcp.example.yaml` to `config/mcp.yaml`, fill it in, and set `MCP_CONFIG_FILE=/app/config/mcp.yaml` |
+| Plugins | Add the package to `requirements-plugins.txt`, rebuild, and set `ENABLED_PLUGINS` to its entry-point names |
+
+Each setting in `.env` is passed to the container. See
+[docs/extensions.md](docs/extensions.md#running-with-docker-compose) for the
+format of each one and [config/README.md](config/README.md) for the files.
+
 ## Local Models (Ollama)
 
 forge-bot works with any OpenAI-compatible endpoint, including [Ollama](https://ollama.com) for local/self-hosted models.

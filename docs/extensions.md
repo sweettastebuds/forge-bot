@@ -152,6 +152,32 @@ a sanitized `ExtensionError`. The server logs the extension error type, closes
 the Forge client, and aborts startup; it never silently selects another LLM API.
 `AGENT_ENABLED` is a deprecated compatibility setting and has no effect.
 
+## Running with Docker Compose
+
+Each setting in `.env` reaches the container as its own variable, written
+`NAME=${NAME:-default}`. The default is the one the code declares, so an unset
+variable leaves the code's own default in place, and a test holds the two lists
+equal.
+
+Three of the switches need files. They are mounted read-only instead of being
+baked into the image:
+
+| To use | Put it in | Set in `.env` |
+| --- | --- | --- |
+| Agent Skills | `skills/`, mounted at `/app/skills` | Nothing. `SKILLS_DIR` already points there |
+| MCP servers | `config/`, mounted at `/app/config` | `MCP_CONFIG_FILE=/app/config/mcp.yaml` |
+| A sandbox image override | `config/` | `SANDBOX_IMAGES_FILE=/app/config/sandbox-images.json` |
+
+Start from `config/mcp.example.yaml` and `config/README.md`. The copy you fill
+in, `config/mcp.yaml`, is ignored by git.
+
+A plugin has to be installed before `ENABLED_PLUGINS` can load it. The image
+installs `requirements-plugins.txt` for that purpose: add the plugin there and
+rebuild.
+
+`.dockerignore` lets only what the image copies into the build, so the rest of
+the checkout, `.env` and `.venv` included, is not sent to the Docker daemon.
+
 ## Verification
 
 ```bash

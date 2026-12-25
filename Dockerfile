@@ -5,8 +5,9 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git docker.io && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# requirements-plugins.txt lists the installed packages behind ENABLED_PLUGINS.
+COPY requirements.txt requirements-plugins.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-plugins.txt
 
 COPY forge_bot/ ./forge_bot/
 COPY prompts/ ./prompts/

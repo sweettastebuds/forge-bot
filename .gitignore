@@ -12,6 +12,8 @@ venv/
 # Environment
 .env
 .env.local
+# MCP server configuration can carry credentials
+config/mcp.yaml
 
 # IDE
 .vscode/
