@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from collections.abc import Mapping
 from typing import Any
 
+from forge_bot.extensions.skills import UnknownSkillError, extract_requested_skills
 from forge_bot.handlers.base import BaseHandler
 from forge_bot.models import IssueCommentEvent
 from forge_bot.sandbox.orchestrator import ExecutionResult
@@ -170,9 +173,11 @@ class IssueCommentHandler(BaseHandler):
                 "Sandbox execution failed for %s#%d",
                 event.repository.full_name, issue_num,
             )
+            # Third-party exception text can hold endpoints, keys, and paths:
+            # the reply names the type, the log keeps the detail.
             await self.forge.post_comment(
                 owner, repo, issue_num,
-                f"Sandbox error: `{exc}`",
+                f"Sandbox error: `{type(exc).__name__}` (see the bot logs)",
             )
             return
         finally:
@@ -269,9 +274,11 @@ class IssueCommentHandler(BaseHandler):
             logger.exception(
                 "Failed to index %s", event.repository.full_name,
             )
+            # Third-party exception text can hold endpoints, keys, and paths:
+            # the reply names the type, the log keeps the detail.
             await self.forge.post_comment(
                 owner, repo, issue_num,
-                f"Indexing failed: `{exc}`",
+                f"Indexing failed: `{type(exc).__name__}` (see the bot logs)",
             )
 
     # --- @mention Q&A handling ---
@@ -280,6 +287,12 @@ class IssueCommentHandler(BaseHandler):
         owner, repo = event.repository.full_name.split("/", 1)
         issue_num = event.issue.number
         default_branch = event.repository.default_branch
+        runtime_context = {
+            "owner": owner,
+            "repo": repo,
+            "ref": default_branch,
+            "issue_index": str(issue_num),
+        }
         limits = _context_limits(self.settings.llm_context_window)
 
         logger.info(
@@ -317,6 +330,7 @@ class IssueCommentHandler(BaseHandler):
                 event.repository.full_name,
                 event.issue.title,
                 self.bot_username,
+                context=runtime_context,
                 max_tokens=limits["summary_max_tokens"],
             )
             logger.info(
@@ -394,6 +408,7 @@ class IssueCommentHandler(BaseHandler):
             rag_context=rag_context,
             default_branch=default_branch,
             limits=limits,
+            context=runtime_context,
         )
 
         # Post the reply back to the issue/PR.
@@ -429,10 +444,19 @@ class IssueCommentHandler(BaseHandler):
         attachments: list[dict[str, str]],
         default_branch: str,
         limits: dict[str, int],
+        context: Mapping[str, str],
         rag_context: str | None = None,
     ) -> str:
         """Call the LLM, and if it requests files via [FETCH:], fetch and re-prompt."""
         max_file_chars = limits["max_file_chars"]
+        # Only the comment that mentions the bot is a command surface. Reading
+        # it as Markdown is CPU-bound work on untrusted text, so it runs off
+        # the event loop.
+        requested_skills = await asyncio.to_thread(
+            extract_requested_skills,
+            event.comment.body,
+            self.settings.bot_command_prefix,
+        )
         for round_num in range(_MAX_FETCH_ROUNDS + 1):
             system_prompt = self.render_template(
                 "issue_respond.j2",
@@ -451,7 +475,20 @@ class IssueCommentHandler(BaseHandler):
             user_message = event.comment.body
 
             try:
-                reply = await self.llm.chat(system_prompt, user_message)
+                reply = await self.llm.chat(
+                    system_prompt,
+                    user_message,
+                    context=context,
+                    requested_skills=requested_skills,
+                )
+            except UnknownSkillError as exc:
+                # A mistyped skill name is a usage question, not an outage.
+                logger.info(
+                    "Unknown skill requested in %s#%d",
+                    event.repository.full_name,
+                    issue_num,
+                )
+                return str(exc)
             except Exception:
                 logger.exception(
                     "LLM call failed for %s#%d (round %d)",
@@ -701,6 +738,7 @@ class IssueCommentHandler(BaseHandler):
         issue_title: str,
         bot_username: str,
         *,
+        context: Mapping[str, str],
         max_tokens: int = 512,
     ) -> str:
         """Summarize older conversation comments into a compact paragraph.
@@ -721,6 +759,7 @@ class IssueCommentHandler(BaseHandler):
                 "Summarize the conversation above.",
                 temperature=0.1,
                 max_tokens=max_tokens,
+                context=context,
             )
             return summary.strip()
         except Exception:

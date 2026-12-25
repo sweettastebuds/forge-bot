@@ -12,6 +12,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from forge_bot.clients.forge import ForgeClient
 from forge_bot.clients.llm import LLMClient
 from forge_bot.config import Settings
+from forge_bot.extensions import ExtensionError
 from forge_bot.router import dispatch
 from forge_bot.utils.dedup import DeliveryTracker
 
@@ -21,7 +22,9 @@ logger = logging.getLogger("forge_bot")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize application state on startup."""
-    app.state.settings = Settings()
+    # Settings are validated before logging is configured: load() reports
+    # invalid fields without rendering credential-bearing input values.
+    app.state.settings = Settings.load()
     app.state.dedup = DeliveryTracker()
 
     # Configure logging
@@ -52,8 +55,29 @@ async def lifespan(app: FastAPI):
         )
         app.state.bot_username = ""
 
-    # Initialize LLM client
-    llm_client = LLMClient(app.state.settings)
+    # Initialize the one supported LLM execution path. Extension failures are
+    # fatal: starting without a valid runtime must never select a legacy API.
+    llm_client: LLMClient | None = None
+    try:
+        llm_client = LLMClient(app.state.settings, forge_client=forge_client)
+    except ExtensionError as exc:
+        logger.error(
+            "Agent extension initialization failed (%s); startup aborted",
+            type(exc).__name__,
+        )
+        await forge_client.close()
+    except Exception:
+        # Nothing to sanitize here, but the client must not stay open.
+        await forge_client.close()
+        raise
+
+    if llm_client is None:
+        # Raised outside the except blocks so the original error is not kept as
+        # context, and as the base class rather than the failing class: a
+        # subclass's constructor need not take a single message, and a failure
+        # there would print the original. Plugin and parser errors can contain
+        # configuration values that must stay out of logs.
+        raise ExtensionError("Invalid agent extension configuration")
     app.state.llm_client = llm_client
 
     # Sandbox: pre-pull images in the background (non-blocking)

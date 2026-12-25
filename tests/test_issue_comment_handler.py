@@ -1,11 +1,15 @@
 """Tests for forge_bot.handlers.issue_comment."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from pydantic_ai.models.test import TestModel
 
+from forge_bot.agent import AgentRuntime
+from forge_bot.clients.llm import LLMClient
 from forge_bot.config import Settings
+from forge_bot.extensions.skills import SkillRegistry, UnknownSkillError
 from forge_bot.handlers.issue_comment import (
     IssueCommentHandler,
     _context_limits,
@@ -111,6 +115,52 @@ def _make_event(
 # --- Core handler tests ---
 
 
+async def test_run_failure_posts_the_error_type_not_its_message(
+    mock_forge: AsyncMock, mock_llm: AsyncMock, settings: Settings
+) -> None:
+    """Third-party exception text can hold endpoints and paths; the reply keeps the type."""
+    from forge_bot.sandbox.parser import RunCommand
+
+    orchestrator = AsyncMock()
+    orchestrator.connect.side_effect = RuntimeError("docker at /srv/SANDBOXVALUE failed")
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    with patch(
+        "forge_bot.sandbox.orchestrator.SandboxOrchestrator", return_value=orchestrator
+    ):
+        await handler.handle_run(
+            _make_event("@forge-bot /run python"),
+            RunCommand(language="python", code="print(1)", network_enabled=False),
+        )
+
+    reply = mock_forge.post_comment.call_args.args[3]
+    assert "SANDBOXVALUE" not in reply
+    assert "RuntimeError" in reply
+    orchestrator.close.assert_awaited_once()
+
+
+async def test_index_failure_posts_the_error_type_not_its_message(
+    mock_forge: AsyncMock, mock_llm: AsyncMock, settings: Settings
+) -> None:
+    pipeline_type = MagicMock()
+    pipeline_type.return_value.ensure_indexed = AsyncMock(
+        side_effect=RuntimeError("embedding key INDEXVALUE rejected")
+    )
+    handler = IssueCommentHandler(
+        mock_forge,
+        mock_llm,
+        settings.model_copy(update={"rag_enabled": True}),
+        "forge-bot",
+    )
+
+    with patch("forge_bot.rag.pipeline.RAGPipeline", pipeline_type):
+        await handler.handle_index(_make_event("@forge-bot /index"))
+
+    reply = mock_forge.post_comment.call_args.args[3]
+    assert "INDEXVALUE" not in reply
+    assert "RuntimeError" in reply
+
+
 async def test_handle_fetches_comments_and_posts_reply(
     comment_event: IssueCommentEvent,
     mock_forge: AsyncMock,
@@ -149,6 +199,96 @@ async def test_handle_posts_error_message_on_llm_failure(
     mock_forge.post_comment.assert_awaited_once()
     posted_body = mock_forge.post_comment.call_args.args[3]
     assert "error" in posted_body.lower()
+
+
+async def test_handle_forwards_deduplicated_skill_requests(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    """The comment that mentions the bot is the only command surface."""
+    event = _make_event(
+        comment_body="@forge-bot /skill code-review /skill code-review please"
+    )
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle(event)
+
+    assert mock_llm.chat.call_args.kwargs["requested_skills"] == ["code-review"]
+
+
+async def test_handle_ignores_skill_commands_inside_quoted_text(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    event = _make_event(
+        comment_body="> someone wrote: /skill missing\n@forge-bot why?"
+    )
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle(event)
+
+    assert mock_llm.chat.call_args.kwargs["requested_skills"] == []
+
+
+async def test_handle_honors_the_configured_command_prefix(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    event = _make_event(comment_body="@forge-bot !skill code-review please")
+    handler = IssueCommentHandler(
+        mock_forge,
+        mock_llm,
+        settings.model_copy(update={"bot_command_prefix": "!"}),
+        "forge-bot",
+    )
+
+    await handler.handle(event)
+
+    assert mock_llm.chat.call_args.kwargs["requested_skills"] == ["code-review"]
+
+
+async def test_handle_replies_with_available_skills_for_unknown_skill(
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    """An unknown skill gets a usable reply, not the generic failure message."""
+    mock_llm.chat.side_effect = UnknownSkillError(
+        "Unknown skill 'missing'; available skills: code-review"
+    )
+    handler = IssueCommentHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle(_make_event(comment_body="@forge-bot /skill missing please"))
+
+    mock_llm.chat.assert_awaited_once()
+    mock_forge.post_comment.assert_awaited_once_with(
+        "owner", "repo", 5, "Unknown skill 'missing'; available skills: code-review"
+    )
+
+
+async def test_handle_posts_unknown_skill_reply_from_real_runtime(settings: Settings):
+    """End to end: the runtime's error for an unknown skill becomes the comment."""
+    forge = AsyncMock()
+    forge.get_issue_comments.return_value = []
+    forge.get_repo_tree.return_value = []
+    runtime = AgentRuntime(
+        settings, skills=SkillRegistry([]), model=TestModel(call_tools=[])
+    )
+    handler = IssueCommentHandler(
+        forge, LLMClient(settings, agent_runtime=runtime), settings, "forge-bot"
+    )
+
+    try:
+        await handler.handle(_make_event(comment_body="@forge-bot /skill missing please"))
+    finally:
+        await runtime.close()
+
+    forge.post_comment.assert_awaited_once_with(
+        "owner", "repo", 5, "Unknown skill 'missing'; available skills: none"
+    )
 
 
 async def test_handle_logs_on_post_comment_failure(
@@ -729,6 +869,14 @@ async def test_long_conversation_triggers_summarization(
     summary_system = mock_llm.chat.call_args_list[0].args[0]
     assert "CONVERSATION TO SUMMARIZE" in summary_system
     assert "forge-bot" in summary_system
+    expected_context = {
+        "owner": "owner",
+        "repo": "repo",
+        "ref": "main",
+        "issue_index": "5",
+    }
+    assert mock_llm.chat.call_args_list[0].kwargs["context"] == expected_context
+    assert mock_llm.chat.call_args_list[1].kwargs["context"] == expected_context
 
     # Second call: main response includes summary.
     main_system = mock_llm.chat.call_args_list[1].args[0]

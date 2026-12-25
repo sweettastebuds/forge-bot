@@ -3,11 +3,18 @@
 import hashlib
 import hmac
 import json
+import logging
+import traceback
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from forge_bot.config import ConfigurationError
+from forge_bot.extensions import ExtensionError
+from forge_bot.extensions.mcp import MCPConfigError
+from forge_bot.extensions.plugins import PluginError
+from forge_bot.extensions.skills import SkillError
 from forge_bot.models import WebhookUser
 from forge_bot.server import app
 
@@ -145,3 +152,107 @@ async def test_forgejo_headers_preferred(client: AsyncClient, sample_pr_payload:
     resp = await client.post("/webhook", content=body, headers=headers)
     assert resp.status_code == 200
     assert resp.text == "OK"
+
+
+@pytest.mark.parametrize("error_type", [ExtensionError, SkillError, PluginError, MCPConfigError])
+async def test_lifespan_extension_errors_abort_startup(
+    error_type: type[ExtensionError],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Invalid extensions fail closed instead of selecting another LLM path."""
+    caplog.set_level(logging.ERROR, logger="forge_bot")
+    close_forge = AsyncMock()
+    with (
+        patch(
+            "forge_bot.server.ForgeClient.get_self",
+            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
+        ),
+        patch("forge_bot.server.ForgeClient.close", close_forge),
+        patch("forge_bot.server.LLMClient", side_effect=error_type("secret-configuration")),
+        pytest.raises(ExtensionError) as exc_info,
+    ):
+        async with app.router.lifespan_context(app):
+            pass
+
+    close_forge.assert_awaited_once()
+    # Callers get the base class: the failing class's constructor is not trusted.
+    assert type(exc_info.value) is ExtensionError
+    assert str(exc_info.value) == "Invalid agent extension configuration"
+    assert "secret-configuration" not in caplog.text
+    assert "Agent extension initialization failed" in caplog.text
+
+
+class _TwoArgumentPluginError(PluginError):
+    """An extension error whose constructor does not take a single message."""
+
+    def __init__(self, first: str, second: int) -> None:
+        super().__init__(first)
+        self.second = second
+
+
+async def test_lifespan_sanitizes_extension_error_subclasses_it_cannot_reconstruct() -> None:
+    """Rebuilding the failing class can itself raise and print the original error."""
+    close_forge = AsyncMock()
+    with (
+        patch(
+            "forge_bot.server.ForgeClient.get_self",
+            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
+        ),
+        patch("forge_bot.server.ForgeClient.close", close_forge),
+        patch(
+            "forge_bot.server.LLMClient",
+            side_effect=_TwoArgumentPluginError("secret-configuration", 1),
+        ),
+        pytest.raises(ExtensionError) as exc_info,
+    ):
+        async with app.router.lifespan_context(app):
+            pass
+
+    rendered = "".join(traceback.format_exception(exc_info.value))
+    assert "secret-configuration" not in rendered
+    close_forge.assert_awaited_once()
+
+
+async def test_lifespan_closes_the_forge_client_on_unexpected_startup_errors() -> None:
+    """Failures outside the extension seam must not leave the client open."""
+    close_forge = AsyncMock()
+    with (
+        patch(
+            "forge_bot.server.ForgeClient.get_self",
+            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
+        ),
+        patch("forge_bot.server.ForgeClient.close", close_forge),
+        patch("forge_bot.server.LLMClient", side_effect=ValueError("not an extension error")),
+        pytest.raises(ValueError, match="not an extension error"),
+    ):
+        async with app.router.lifespan_context(app):
+            pass
+
+    close_forge.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("servers", "secret"),
+    [
+        ([{"name": "remote", "headers": "HEADERVALUE"}], "HEADERVALUE"),
+        ([{"name": "remote", "env": {"MY_VAR": "ENVVALUE"}}], "ENVVALUE"),
+    ],
+)
+async def test_lifespan_invalid_settings_abort_startup_without_leaking_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    servers: object,
+    secret: str,
+) -> None:
+    """Inline MCP values reach neither the startup error nor the logs."""
+    caplog.set_level(logging.DEBUG, logger="forge_bot")
+    monkeypatch.setenv("MCP_SERVERS", json.dumps(servers))
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        async with app.router.lifespan_context(app):
+            pass
+
+    assert "Invalid configuration" in str(exc_info.value)
+    rendered = "".join(traceback.format_exception(exc_info.value))
+    assert secret not in rendered
+    assert secret not in caplog.text

@@ -94,7 +94,16 @@ class PullRequestHandler(BaseHandler):
 
         # Call the LLM.
         try:
-            review = await self.llm.chat(system_prompt, user_message)
+            review = await self.llm.chat(
+                system_prompt,
+                user_message,
+                context={
+                    "owner": owner,
+                    "repo": repo,
+                    "ref": event.pull_request.head.ref,
+                    "pull_index": str(pr_num),
+                },
+            )
         except Exception:
             logger.exception("LLM call failed for PR %s#%d", event.repository.full_name, pr_num)
             review = (
