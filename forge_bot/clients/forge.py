@@ -2,6 +2,7 @@
 
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -113,8 +114,11 @@ class ForgeClient:
     ) -> list[dict[str, Any]]:
         """GET /repos/{owner}/{repo}/git/trees/{ref} — repo file tree."""
         params = {"recursive": "true"} if recursive else {}
+        # Gitea treats a slash in a branch name as another route segment;
+        # encode the ref so names such as feature/v3-architecture stay intact.
+        encoded_ref = quote(ref, safe="")
         resp = await self._client.get(
-            f"/repos/{owner}/{repo}/git/trees/{ref}",
+            f"/repos/{owner}/{repo}/git/trees/{encoded_ref}",
             params=params,
         )
         resp.raise_for_status()

@@ -254,6 +254,23 @@ async def test_get_repo_tree(settings: Settings, httpx_mock: HTTPXMock):
         await client.close()
 
 
+async def test_get_repo_tree_encodes_branch_ref(settings: Settings, httpx_mock: HTTPXMock):
+    httpx_mock.add_response(json={"tree": []})
+
+    client = ForgeClient(settings)
+    try:
+        await client.get_repo_tree("owner", "repo", "feature/v3-architecture")
+        request = httpx_mock.get_request()
+        assert request is not None
+        # A slash in a branch name must remain within the ref path segment;
+        # otherwise Gitea routes the request to a different endpoint shape.
+        assert request.url.raw_path == (
+            b"/api/v1/repos/owner/repo/git/trees/feature%2Fv3-architecture?recursive=true"
+        )
+    finally:
+        await client.close()
+
+
 async def test_get_repo_tree_non_recursive(settings: Settings, httpx_mock: HTTPXMock):
     httpx_mock.add_response(
         url="https://gitea.example.com/api/v1/repos/owner/repo/git/trees/main",
