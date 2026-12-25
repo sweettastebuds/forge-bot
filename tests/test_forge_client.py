@@ -101,6 +101,24 @@ async def test_post_comment(settings: Settings, httpx_mock: HTTPXMock):
         await client.close()
 
 
+async def test_get_pull_request(settings: Settings, httpx_mock: HTTPXMock):
+    httpx_mock.add_response(
+        url="https://gitea.example.com/api/v1/repos/owner/repo/pulls/3",
+        json={"number": 3, "title": "Current PR", "head": {"ref": "feature"}},
+    )
+
+    client = ForgeClient(settings)
+    try:
+        result = await client.get_pull_request("owner", "repo", 3)
+        assert result["number"] == 3
+        assert result["head"]["ref"] == "feature"
+        request = httpx_mock.get_request()
+        assert request is not None
+        assert request.url.path == "/api/v1/repos/owner/repo/pulls/3"
+    finally:
+        await client.close()
+
+
 async def test_get_pull_diff(settings: Settings, httpx_mock: HTTPXMock):
     diff_text = (
         "diff --git a/file.py b/file.py\n"

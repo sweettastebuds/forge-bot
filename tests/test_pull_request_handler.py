@@ -10,7 +10,7 @@ from forge_bot.clients.llm import LLMClient
 from forge_bot.config import Settings
 from forge_bot.extensions.skills import SkillRegistry
 from forge_bot.handlers.pull_request import PullRequestHandler
-from forge_bot.models import PullRequestEvent
+from forge_bot.models import IssueCommentEvent, PullRequestEvent
 
 SAMPLE_DIFF = """\
 diff --git a/server.py b/server.py
@@ -220,3 +220,32 @@ async def test_review_survives_skill_commands_in_pr_content(
     mock_forge.post_comment.assert_awaited_once_with(
         "owner", "repo", 1, "success (no tool calls)"
     )
+
+
+async def test_handle_review_uses_fresh_metadata_and_current_diff(
+    sample_comment_payload: dict,
+    sample_pr_payload: dict,
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    sample_comment_payload["issue"]["pull_request"] = {"url": "https://example/pr/5"}
+    sample_comment_payload["is_pull"] = True
+    pr = sample_pr_payload["pull_request"]
+    pr["number"] = 5
+    pr["title"] = "Current title"
+    pr["head"]["ref"] = "current"
+    mock_forge.get_pull_request.return_value = pr
+    mock_forge.get_pull_diff.return_value = "diff --git a/current.py b/current.py\n+current diff\n"
+    event = IssueCommentEvent.model_validate(sample_comment_payload)
+    handler = PullRequestHandler(mock_forge, mock_llm, settings, "forge-bot")
+
+    await handler.handle_review(event)
+
+    mock_forge.get_pull_request.assert_awaited_once_with("owner", "repo", 5)
+    mock_forge.get_pull_diff.assert_awaited_once_with("owner", "repo", 5)
+    system_prompt = mock_llm.chat.call_args.args[0]
+    user_message = mock_llm.chat.call_args.args[1]
+    assert "Current title" in system_prompt
+    assert "current diff" in user_message
+    assert "current" in user_message

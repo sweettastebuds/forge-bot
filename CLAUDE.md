@@ -33,8 +33,8 @@ forge_bot/
   models.py       — Pydantic models: PullRequestEvent, IssueCommentEvent, WebhookUser, etc.
   handlers/
     base.py           — Abstract base: forge_client, llm_client, config injected
-    pull_request.py   — PR opened/synchronized: fetch diff, build review prompt, post comment
-    issue_comment.py  — Comment created: @mention reply with repo context
+    pull_request.py   — PR opened/synchronized and /review: fetch current diff, review, post comment
+    issue_comment.py  — Comment created: reply when @mentioned or assigned, with repo context
                         Dynamic context budgets via _context_limits(context_window),
                         conversation summarization for long threads,
                         fetches repo tree, grounding files, referenced files/commits,
@@ -43,20 +43,20 @@ forge_bot/
                         handler fetches and re-prompts, max 2 rounds)
                         handle_run(): sandbox code execution via /run command
                         handle_index(): on-demand RAG re-indexing via /index command
-    issue_assign.py   — Issue assigned to bot: greeting/triage (not yet implemented)
+    issue_assign.py   — Issue assigned to bot: greeting/triage response
   clients/
     forge.py      — httpx.AsyncClient wrapper for Gitea/Forgejo API v1
-                    Implemented: get_self, get_pull_diff, get_pull_files,
+                    Implemented: get_self, get_pull_request, get_pull_diff, get_pull_files,
                     get_issue_comments, post_comment, get_file_content,
                     get_repo_tree, get_commit, download_url
-                    Not yet: get_issue, get_pull_request, post_review
+                    Not yet: get_issue, post_review
                     Auth: Authorization: token {FORGE_API_TOKEN}
                     PRs and issues share index namespace for comments
     llm.py        — AsyncOpenAI wrapper, asyncio.Semaphore for concurrency control
   sandbox/
     orchestrator.py — Create/destroy ephemeral containers via DinD, resource limits
     images.py       — Image registry, pre-pull logic, sandbox-images.json loading
-    parser.py       — Parse /run commands + code blocks from comment body
+    parser.py       — Parse Markdown-aware /run commands and adjacent code blocks
   rag/              — Optional (RAG_ENABLED=false by default)
     chunker.py    — AST-aware chunking (tree-sitter for Python/JS) with
                     sliding-window fallback for other languages

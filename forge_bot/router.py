@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from forge_bot.handlers.issue_assign import IssueAssignHandler
 from forge_bot.handlers.issue_comment import IssueCommentHandler
 from forge_bot.handlers.pull_request import PullRequestHandler
 from forge_bot.models import (
@@ -13,7 +15,7 @@ from forge_bot.models import (
     IssuesEvent,
     PullRequestEvent,
 )
-from forge_bot.sandbox.parser import parse_run_command
+from forge_bot.sandbox.parser import has_command, parse_run_command
 
 if TYPE_CHECKING:
     from forge_bot.clients.forge import ForgeClient
@@ -25,7 +27,7 @@ logger = logging.getLogger("forge_bot.router")
 # Actions we care about for each event type.
 _PR_ACTIONS = {"opened", "synchronized"}
 _COMMENT_ACTIONS = {"created"}
-_ISSUE_ACTIONS = {"opened", "assigned"}
+_ISSUE_ACTIONS = {"assigned"}
 
 
 def _mentions_user(text: str, username: str) -> bool:
@@ -35,9 +37,8 @@ def _mentions_user(text: str, username: str) -> bool:
 
 
 def _has_index_command(text: str, prefix: str = "/") -> bool:
-    """Return True if *text* contains a /index command."""
-    pattern = rf"(?:^|\s){re.escape(prefix)}index(?:\s|$)"
-    return bool(re.search(pattern, text, re.MULTILINE))
+    """Return True if *text* contains an /index command in visible prose."""
+    return has_command(text, "index", prefix)
 
 
 async def dispatch(
@@ -68,6 +69,16 @@ async def dispatch(
             logger.debug("Ignoring pull_request action=%s", action)
             return
         event = PullRequestEvent.model_validate(payload)
+        involved = bot_username in {
+            user.login for user in event.pull_request.assignees
+        } or bot_username in {
+            user.login for user in event.pull_request.requested_reviewers
+        }
+        if not involved:
+            # A review is a request for the bot's attention, not a default
+            # action for every PR in a repository it can read.
+            logger.debug("PR #%d does not involve bot, skipping", event.number)
+            return
         logger.info(
             "Routing pull_request/%s #%d in %s",
             event.action,
@@ -87,9 +98,12 @@ async def dispatch(
             return
         event = IssueCommentEvent.model_validate(payload)
 
-        # Only act if the bot is @mentioned in the comment body.
-        if not _mentions_user(event.comment.body, bot_username):
-            logger.debug("Comment #%d does not mention bot, skipping", event.comment.id)
+        mentioned = _mentions_user(event.comment.body, bot_username)
+        assigned = bot_username in {user.login for user in event.issue.assignees}
+        if not (mentioned or assigned):
+            # Assignment is an explicit request for the bot's attention even
+            # when the comment does not contain an @mention.
+            logger.debug("Comment #%d does not involve bot, skipping", event.comment.id)
             return
 
         logger.info(
@@ -102,9 +116,12 @@ async def dispatch(
             handler = IssueCommentHandler(
                 forge_client, llm_client, settings, bot_username,
             )
-            # Check for /run command
-            run_cmd = parse_run_command(
-                event.comment.body, settings.bot_command_prefix,
+            # Markdown parsing is CPU-bound on untrusted comment text; keep it
+            # off the event loop while preserving the existing command order.
+            run_cmd = await asyncio.to_thread(
+                parse_run_command,
+                event.comment.body,
+                settings.bot_command_prefix,
             )
             if run_cmd:
                 logger.info(
@@ -114,18 +131,40 @@ async def dispatch(
                     event.issue.number,
                 )
                 await handler.handle_run(event, run_cmd)
-            elif _has_index_command(event.comment.body, settings.bot_command_prefix):
+            elif await asyncio.to_thread(
+                _has_index_command,
+                event.comment.body,
+                settings.bot_command_prefix,
+            ):
                 logger.info(
                     "Dispatching /index on %s#%d",
                     event.repository.full_name,
                     event.issue.number,
                 )
                 await handler.handle_index(event)
+            elif (
+                (event.issue.is_pull or event.is_pull)
+                and await asyncio.to_thread(
+                    has_command,
+                    event.comment.body,
+                    "review",
+                    settings.bot_command_prefix,
+                )
+            ):
+                logger.info(
+                    "Dispatching /review on %s#%d",
+                    event.repository.full_name,
+                    event.issue.number,
+                )
+                review_handler = PullRequestHandler(
+                    forge_client, llm_client, settings, bot_username,
+                )
+                await review_handler.handle_review(event)
             else:
                 await handler.handle(event)
         return
 
-    # --- Issue events (opened, assigned) ---
+    # --- Issue events (assigned) ---
     if event_type == "issues":
         action = payload.get("action", "")
         if action not in _ISSUE_ACTIONS:
@@ -146,7 +185,11 @@ async def dispatch(
             event.issue.number,
             event.repository.full_name,
         )
-        # TODO Phase 3: await issue_handler.handle(event)
+        if forge_client and llm_client and settings:
+            handler = IssueAssignHandler(
+                forge_client, llm_client, settings, bot_username,
+            )
+            await handler.handle(event)
         return
 
     logger.debug("Unhandled event type: %s", event_type)

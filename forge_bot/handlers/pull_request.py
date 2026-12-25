@@ -3,7 +3,7 @@
 import logging
 
 from forge_bot.handlers.base import BaseHandler
-from forge_bot.models import PullRequestEvent
+from forge_bot.models import IssueCommentEvent, PullRequest, PullRequestEvent
 from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot.handlers.pull_request")
@@ -136,6 +136,52 @@ class PullRequestHandler(BaseHandler):
                 event.repository.full_name,
                 pr_num,
             )
+
+    async def handle_review(self, event: IssueCommentEvent) -> None:
+        """Re-review a PR using metadata fetched at command time.
+
+        A comment webhook contains only an issue snapshot, so using its stale
+        branch data would review the wrong context. Fetch the PR first, then
+        reuse the normal review path for the current diff and changed files.
+        """
+        if not (event.issue.is_pull or event.is_pull):
+            return
+
+        owner, repo = event.repository.full_name.split("/", 1)
+        pr_num = event.issue.number
+        try:
+            pr_data = await self.forge.get_pull_request(owner, repo, pr_num)
+            pull_request = PullRequest.model_validate(pr_data)
+        except Exception:
+            # Validation and HTTP errors can contain untrusted response text;
+            # log_exception keeps those values out of the log and the reply.
+            log_exception(
+                logger, "Failed to fetch current PR for %s#%d",
+                event.repository.full_name, pr_num,
+            )
+            try:
+                await self.forge.post_comment(
+                    owner,
+                    repo,
+                    pr_num,
+                    "Sorry, I couldn't fetch the current pull request. "
+                    "Please try again later.",
+                )
+            except Exception:
+                log_exception(
+                    logger, "Failed to post review error on %s#%d",
+                    event.repository.full_name, pr_num,
+                )
+            return
+
+        review_event = PullRequestEvent(
+            action="manual_review",
+            number=pr_num,
+            pull_request=pull_request,
+            repository=event.repository,
+            sender=event.sender,
+        )
+        await self.handle(review_event)
 
     @staticmethod
     def _build_user_message(

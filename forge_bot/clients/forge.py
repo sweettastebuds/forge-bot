@@ -36,6 +36,16 @@ class ForgeClient:
         data = resp.json()
         return WebhookUser(id=data["id"], login=data["login"])
 
+    async def get_pull_request(
+        self, owner: str, repo: str, pull_index: int
+    ) -> dict[str, Any]:
+        """GET /repos/{owner}/{repo}/pulls/{index} — current PR metadata."""
+        resp = await self._client.get(
+            f"/repos/{owner}/{repo}/pulls/{pull_index}"
+        )
+        resp.raise_for_status()
+        return resp.json()
+
     async def get_issue_comments(
         self, owner: str, repo: str, issue_index: int
     ) -> list[dict[str, Any]]:
