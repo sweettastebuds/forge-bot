@@ -8,9 +8,11 @@ enabled by the operator.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
+from typing import NoReturn
 
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.tools import ToolFuncEither
@@ -20,9 +22,23 @@ from forge_bot.extensions.skills import SkillRegistry
 
 ENTRY_POINT_GROUP = "forge_bot.plugins"
 
+logger = logging.getLogger("forge_bot.extensions.plugins")
+
 
 class PluginError(ExtensionError):
     """Raised when an enabled plugin cannot be loaded safely."""
+
+
+def _refuse(message: str) -> NoReturn:
+    """Raise the loader's own *message* and put it in the log.
+
+    The server logs an extension failure with its type and stack, and adds the
+    message only when forge-bot wrote it. It cannot tell this text from a
+    message a plugin wrote itself, so the loader logs its own messages here,
+    where that is known, and the server keeps the type.
+    """
+    logger.error("Could not load plugins: %s", message)
+    raise PluginError(message) from None
 
 
 class PluginContext:
@@ -47,9 +63,9 @@ class PluginContext:
     def register_capability(self, capability: AbstractCapability) -> None:
         """Register a Pydantic AI capability bundle."""
         if not isinstance(capability, AbstractCapability):
-            raise PluginError(f"Plugin {self.name!r} registered a non-capability object")
+            _refuse(f"Plugin {self.name!r} registered a non-capability object")
         if capability.defer_loading and capability.id is None:
-            raise PluginError(
+            _refuse(
                 f"Plugin {self.name!r} deferred capability requires a stable id"
             )
         self._capabilities.append(capability)
@@ -123,12 +139,10 @@ class PluginRegistry:
         )
         by_name = {ep.name: ep for ep in available}
         if len(by_name) != len(available):
-            raise PluginError("Duplicate plugin entry-point names are not allowed")
+            _refuse("Duplicate plugin entry-point names are not allowed")
         missing = self._enabled - by_name.keys()
         if missing:
-            raise PluginError(
-                "Enabled plugins were not found: " + ", ".join(sorted(missing))
-            )
+            _refuse("Enabled plugins were not found: " + ", ".join(sorted(missing)))
 
         for name in sorted(self._enabled):
             if name in self._loaded_names:
@@ -138,7 +152,7 @@ class PluginRegistry:
                 target = by_name[name].load()
                 register = target if callable(target) else getattr(target, "register", None)
                 if not callable(register):
-                    raise PluginError(
+                    _refuse(
                         f"Plugin {name!r} must expose register(ctx) or a callable entry point"
                     )
                 register(context)
@@ -151,12 +165,10 @@ class PluginRegistry:
             except ExtensionError as exc:
                 # Another extension loader already replaced its values with a
                 # field name: keep that message for the operator.
-                raise PluginError(f"Could not load plugin {name!r}: {exc}") from None
+                _refuse(f"Could not load plugin {name!r}: {exc}")
             except Exception as exc:
                 # Plugin exceptions can embed configuration values: keep only the type.
-                raise PluginError(
-                    f"Could not load plugin {name!r}: {type(exc).__name__}"
-                ) from None
+                _refuse(f"Could not load plugin {name!r}: {type(exc).__name__}")
             self._capabilities.extend(context.capabilities)
             self._loaded_names.append(name)
         self._loaded = True

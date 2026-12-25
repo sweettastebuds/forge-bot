@@ -92,9 +92,24 @@ names and validation messages, not header values, environment values, or raw
 validation input. This holds for inline `MCP_SERVERS` as well: invalid settings
 stop startup with a `ConfigurationError` that names the invalid fields. YAML
 read errors report the OS error; parse errors report `invalid YAML` without
-echoing file contents. A plugin that raises during registration is reported by
-exception type only. Do not put credentials in logs or share a configuration
+echoing file contents. Do not put credentials in logs or share a configuration
 file containing them.
+
+## Failure logs
+
+A failed step is logged as its exception type and its stack, never third-party
+exception text: a library's message can hold a request body, a URL with a
+token, or the input a validator rejected. Frames name code, not values. The
+bot's own errors (`ConfigurationError`, `SkillError`, `MCPConfigError`, and the
+base `ExtensionError`) also log their message, because forge-bot wrote it to
+name a setting, file, or field.
+
+A `PluginError` is the exception. A plugin may have written that message
+itself, so the server logs only its type and stack, and the plugin loader logs
+its own messages, such as `Could not load plugin 'name': TypeError`. A plugin
+that raises during registration stops startup with the exception type, and its
+exception text never reaches the log. Every failure log in the package goes
+through `forge_bot.utils.logsafe`; a test fails the suite on any other.
 
 ## Plugins
 

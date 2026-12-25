@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from forge_bot.rag.chunker import Chunker, CodeChunk, detect_language
+from forge_bot.utils.logsafe import log_exception
 
 if TYPE_CHECKING:
     from forge_bot.clients.forge import ForgeClient
@@ -65,7 +66,7 @@ class Ingester:
         try:
             tree = await self._forge.get_repo_tree(owner, repo, ref=ref)
         except Exception:
-            logger.exception("Failed to fetch repo tree for %s/%s", owner, repo)
+            log_exception(logger, "Failed to fetch repo tree for %s/%s", owner, repo)
             return 0
 
         file_paths = [

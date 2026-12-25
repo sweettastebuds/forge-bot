@@ -178,8 +178,16 @@ async def test_lifespan_extension_errors_abort_startup(
     # Callers get the base class: the failing class's constructor is not trusted.
     assert type(exc_info.value) is ExtensionError
     assert str(exc_info.value) == "Invalid agent extension configuration"
-    assert "secret-configuration" not in caplog.text
-    assert "Agent extension initialization failed" in caplog.text
+    assert (
+        "Agent extension initialization failed; startup aborted "
+        f"({error_type.__name__})"
+    ) in caplog.text
+    if error_type is PluginError:
+        # A plugin may have written a PluginError message itself.
+        assert "secret-configuration" not in caplog.text
+    else:
+        # The bot's own loaders write value-free messages; the operator needs them.
+        assert f"{error_type.__name__}: secret-configuration" in caplog.text
 
 
 class _TwoArgumentPluginError(PluginError):
@@ -213,8 +221,11 @@ async def test_lifespan_sanitizes_extension_error_subclasses_it_cannot_reconstru
     close_forge.assert_awaited_once()
 
 
-async def test_lifespan_closes_the_forge_client_on_unexpected_startup_errors() -> None:
-    """Failures outside the extension seam must not leave the client open."""
+async def test_lifespan_closes_the_forge_client_on_unexpected_startup_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Failures outside the extension seam close the client and stay out of the log."""
+    caplog.set_level(logging.ERROR, logger="forge_bot")
     close_forge = AsyncMock()
     with (
         patch(
@@ -223,12 +234,21 @@ async def test_lifespan_closes_the_forge_client_on_unexpected_startup_errors() -
         ),
         patch("forge_bot.server.ForgeClient.close", close_forge),
         patch("forge_bot.server.LLMClient", side_effect=ValueError("not an extension error")),
-        pytest.raises(ValueError, match="not an extension error"),
+        pytest.raises(ExtensionError) as exc_info,
     ):
         async with app.router.lifespan_context(app):
             pass
 
     close_forge.assert_awaited_once()
+    # The server that prints an unhandled startup error never sees the original.
+    assert type(exc_info.value) is ExtensionError
+    rendered = "".join(traceback.format_exception(exc_info.value))
+    assert "not an extension error" not in rendered
+    assert (
+        "Agent extension initialization failed; startup aborted (ValueError)"
+        in caplog.text
+    )
+    assert "not an extension error" not in caplog.text
 
 
 @pytest.mark.parametrize(

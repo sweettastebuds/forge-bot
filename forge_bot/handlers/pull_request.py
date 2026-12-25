@@ -4,6 +4,7 @@ import logging
 
 from forge_bot.handlers.base import BaseHandler
 from forge_bot.models import PullRequestEvent
+from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot.handlers.pull_request")
 
@@ -26,17 +27,26 @@ class PullRequestHandler(BaseHandler):
             event.sender.login,
         )
 
-        # Fetch diff and changed file list in parallel-safe order.
+        # Fetch diff and changed file list in parallel-safe order. Each is
+        # optional context: a failed one is logged as its type and stack
+        # (third-party exception text can hold endpoints, keys, and paths)
+        # and skipped.
         try:
             diff_text = await self.forge.get_pull_diff(owner, repo, pr_num)
         except Exception:
-            logger.exception("Failed to fetch diff for %s#%d", event.repository.full_name, pr_num)
+            log_exception(
+                logger, "Failed to fetch diff for %s#%d",
+                event.repository.full_name, pr_num,
+            )
             diff_text = ""
 
         try:
             changed_files = await self.forge.get_pull_files(owner, repo, pr_num)
         except Exception:
-            logger.exception("Failed to fetch files for %s#%d", event.repository.full_name, pr_num)
+            log_exception(
+                logger, "Failed to fetch files for %s#%d",
+                event.repository.full_name, pr_num,
+            )
             changed_files = []
 
         if not diff_text:
@@ -75,10 +85,11 @@ class PullRequestHandler(BaseHandler):
                         event.repository.full_name, pr_num, len(rag_context),
                     )
             except Exception:
-                logger.warning(
+                log_exception(
+                    logger,
                     "RAG retrieval failed for PR %s#%d, continuing without",
                     event.repository.full_name, pr_num,
-                    exc_info=True,
+                    level=logging.WARNING,
                 )
 
         # Render the system prompt from the Jinja2 template.
@@ -105,7 +116,10 @@ class PullRequestHandler(BaseHandler):
                 },
             )
         except Exception:
-            logger.exception("LLM call failed for PR %s#%d", event.repository.full_name, pr_num)
+            log_exception(
+                logger, "LLM call failed for PR %s#%d",
+                event.repository.full_name, pr_num,
+            )
             review = (
                 "Sorry, I encountered an error while reviewing this PR. "
                 "Please try again later."
@@ -116,7 +130,8 @@ class PullRequestHandler(BaseHandler):
             await self.forge.post_comment(owner, repo, pr_num, review)
             logger.info("Posted review on %s#%d", event.repository.full_name, pr_num)
         except Exception:
-            logger.exception(
+            log_exception(
+                logger,
                 "Failed to post review on %s#%d",
                 event.repository.full_name,
                 pr_num,

@@ -13,6 +13,7 @@ import docker
 from forge_bot.config import Settings
 from forge_bot.sandbox.images import ImageRegistry
 from forge_bot.sandbox.parser import RunCommand
+from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot.sandbox.orchestrator")
 
@@ -170,4 +171,7 @@ class SandboxOrchestrator:
                 try:
                     await asyncio.to_thread(container.remove, force=True)
                 except Exception:
-                    logger.warning("Failed to remove container", exc_info=True)
+                    # The daemon's message can quote the container and its image.
+                    log_exception(
+                        logger, "Failed to remove container", level=logging.WARNING,
+                    )

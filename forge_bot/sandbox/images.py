@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from forge_bot.utils.logsafe import log_exception
+
 logger = logging.getLogger("forge_bot.sandbox.images")
 
 DEFAULT_IMAGES: dict[str, str] = {
@@ -42,7 +44,11 @@ class ImageRegistry:
                     path,
                 )
         except (json.JSONDecodeError, OSError) as exc:
-            logger.warning("Failed to load sandbox images file %s: %s", path, exc)
+            # The exception text can quote the file: name its type instead.
+            logger.warning(
+                "Failed to load sandbox images file %s (%s)",
+                path, type(exc).__name__,
+            )
 
     def resolve(self, language: str) -> str | None:
         """Resolve a language key to a Docker image name.
@@ -93,7 +99,11 @@ class ImageRegistry:
                     await asyncio.to_thread(docker_client.images.pull, image)
                     logger.info("Pre-pulled %s", image)
                 except Exception:
-                    logger.warning("Failed to pre-pull %s", image, exc_info=True)
+                    # A pull error quotes the registry's response.
+                    log_exception(
+                        logger, "Failed to pre-pull %s", image,
+                        level=logging.WARNING,
+                    )
 
         await asyncio.gather(*[_pull_one(img) for img in to_pull])
         logger.info(

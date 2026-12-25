@@ -15,6 +15,7 @@ from forge_bot.config import Settings
 from forge_bot.extensions import ExtensionError
 from forge_bot.router import dispatch
 from forge_bot.utils.dedup import DeliveryTracker
+from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot")
 
@@ -60,23 +61,18 @@ async def lifespan(app: FastAPI):
     llm_client: LLMClient | None = None
     try:
         llm_client = LLMClient(app.state.settings, forge_client=forge_client)
-    except ExtensionError as exc:
-        logger.error(
-            "Agent extension initialization failed (%s); startup aborted",
-            type(exc).__name__,
-        )
-        await forge_client.close()
     except Exception:
-        # Nothing to sanitize here, but the client must not stay open.
-        await forge_client.close()
-        raise
-
+        # The log keeps the type and the stack, plus the message when one of
+        # the bot's own loaders wrote it. Re-raising here would instead hand
+        # the original to the server, which prints unhandled startup errors.
+        log_exception(logger, "Agent extension initialization failed; startup aborted")
     if llm_client is None:
-        # Raised outside the except blocks so the original error is not kept as
-        # context, and as the base class rather than the failing class: a
-        # subclass's constructor need not take a single message, and a failure
-        # there would print the original. Plugin and parser errors can contain
-        # configuration values that must stay out of logs.
+        # Closed and raised outside the except block, so that a failure while
+        # closing cannot carry the original error out with it, and as the
+        # base class rather than the failing class: a subclass's constructor
+        # need not take a single message, and a failure there would print the
+        # original.
+        await forge_client.close()
         raise ExtensionError("Invalid agent extension configuration")
     app.state.llm_client = llm_client
 
@@ -100,9 +96,11 @@ async def lifespan(app: FastAPI):
             docker_client.close()
             logger.info("Sandbox image pre-pull complete")
         except Exception:
-            logger.warning(
+            # Best effort: the sandbox pulls an image on demand when it is used.
+            log_exception(
+                logger,
                 "Sandbox image pre-pull failed (sandbox will pull on demand)",
-                exc_info=True,
+                level=logging.WARNING,
             )
 
     yield
@@ -167,7 +165,8 @@ async def process_webhook(
             settings=settings,
         )
     except Exception:
-        logger.exception(
+        log_exception(
+            logger,
             "Error processing event=%s action=%s repo=%s",
             event_type,
             action,

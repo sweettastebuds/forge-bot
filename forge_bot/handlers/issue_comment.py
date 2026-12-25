@@ -13,6 +13,7 @@ from forge_bot.handlers.base import BaseHandler
 from forge_bot.models import IssueCommentEvent
 from forge_bot.sandbox.orchestrator import ExecutionResult
 from forge_bot.sandbox.parser import RunCommand
+from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot.handlers.issue_comment")
 
@@ -169,12 +170,13 @@ class IssueCommentHandler(BaseHandler):
             await orchestrator.connect()
             result = await orchestrator.execute(command)
         except Exception as exc:
-            logger.exception(
+            log_exception(
+                logger,
                 "Sandbox execution failed for %s#%d",
                 event.repository.full_name, issue_num,
             )
             # Third-party exception text can hold endpoints, keys, and paths:
-            # the reply names the type, the log keeps the detail.
+            # the reply and the log name the type; the log keeps the stack.
             await self.forge.post_comment(
                 owner, repo, issue_num,
                 f"Sandbox error: `{type(exc).__name__}` (see the bot logs)",
@@ -191,7 +193,8 @@ class IssueCommentHandler(BaseHandler):
                 event.repository.full_name, issue_num, result.exit_code,
             )
         except Exception:
-            logger.exception(
+            log_exception(
+                logger,
                 "Failed to post sandbox result on %s#%d",
                 event.repository.full_name, issue_num,
             )
@@ -271,11 +274,12 @@ class IssueCommentHandler(BaseHandler):
                 "Re-indexed %s: %d chunks", event.repository.full_name, count,
             )
         except Exception as exc:
-            logger.exception(
+            log_exception(
+                logger,
                 "Failed to index %s", event.repository.full_name,
             )
             # Third-party exception text can hold endpoints, keys, and paths:
-            # the reply names the type, the log keeps the detail.
+            # the reply and the log name the type; the log keeps the stack.
             await self.forge.post_comment(
                 owner, repo, issue_num,
                 f"Indexing failed: `{type(exc).__name__}` (see the bot logs)",
@@ -386,10 +390,11 @@ class IssueCommentHandler(BaseHandler):
                         event.repository.full_name, issue_num, len(rag_context),
                     )
             except Exception:
-                logger.warning(
+                log_exception(
+                    logger,
                     "RAG retrieval failed for %s#%d, continuing without",
                     event.repository.full_name, issue_num,
-                    exc_info=True,
+                    level=logging.WARNING,
                 )
 
         # --- Build prompt and run LLM with fetch-loop ---
@@ -420,7 +425,8 @@ class IssueCommentHandler(BaseHandler):
                 issue_num,
             )
         except Exception:
-            logger.exception(
+            log_exception(
+                logger,
                 "Failed to post comment on %s#%d",
                 event.repository.full_name,
                 issue_num,
@@ -490,7 +496,8 @@ class IssueCommentHandler(BaseHandler):
                 )
                 return str(exc)
             except Exception:
-                logger.exception(
+                log_exception(
+                    logger,
                     "LLM call failed for %s#%d (round %d)",
                     event.repository.full_name,
                     issue_num,
