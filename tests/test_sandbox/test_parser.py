@@ -94,3 +94,41 @@ def test_parse_run_extra_text_before():
     cmd = parse_run_command(body)
     assert cmd is not None
     assert cmd.language == "python"
+
+
+# --- Configured command prefix ---
+
+
+def test_parse_run_honors_the_configured_prefix():
+    """`/run` is only the default; the command starts with the configured prefix."""
+    body = "@bot !run python\n```python\nprint('hello')\n```"
+    cmd = parse_run_command(body, prefix="!")
+    assert cmd is not None
+    assert cmd.language == "python"
+    assert cmd.code == "print('hello')"
+    assert cmd.network_enabled is False
+
+
+def test_parse_run_net_flag_honors_the_configured_prefix():
+    body = "@bot !run --net node\n```javascript\nconsole.log('hi')\n```"
+    cmd = parse_run_command(body, prefix="!")
+    assert cmd is not None
+    assert cmd.language == "node"
+    assert cmd.network_enabled is True
+
+
+def test_default_prefix_is_plain_text_under_another_prefix():
+    """With a custom prefix a literal `/run` is left for the model to answer."""
+    body = "@bot /run python\n```python\nprint('hello')\n```"
+    assert parse_run_command(body, prefix="!") is None
+
+
+def test_prefix_characters_are_matched_literally():
+    """A prefix is punctuation, so each character is escaped before matching."""
+    body = "@bot .run python\n```python\nx = 1\n```"
+    cmd = parse_run_command(body, prefix=".")
+    assert cmd is not None
+    assert cmd.language == "python"
+    # An unescaped "." would accept any character before "run".
+    body = "@bot Xrun python\n```python\nx = 1\n```"
+    assert parse_run_command(body, prefix=".") is None

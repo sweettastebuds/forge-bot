@@ -1,6 +1,9 @@
 """Tests for forge_bot.router."""
 
+from unittest.mock import AsyncMock, patch
 
+from forge_bot.config import Settings
+from forge_bot.handlers.issue_comment import IssueCommentHandler
 from forge_bot.router import _mentions_user, dispatch
 
 BOT = "forge-bot"
@@ -129,3 +132,37 @@ async def test_dispatch_issue_assigned_to_other():
 async def test_dispatch_unknown_event():
     """Unknown event types should be silently ignored."""
     await dispatch("push", {"sender": {"login": "dev"}}, BOT)
+
+
+# --- Command prefix ---
+
+
+async def test_run_command_honors_the_configured_prefix(sample_comment_payload: dict):
+    """A run command written with the configured prefix reaches handle_run()."""
+    sample_comment_payload["comment"]["body"] = (
+        "@forge-bot !run python\n```python\nprint('hello')\n```"
+    )
+    settings = Settings.model_validate(
+        {
+            "forge_instance_url": "https://gitea.example.com",
+            "forge_api_token": "test-token",
+            "forge_webhook_secret": "test-secret",
+            "llm_api_key": "test-llm-key",
+            "bot_command_prefix": "!",
+        }
+    )
+    with (
+        patch.object(IssueCommentHandler, "handle_run", new_callable=AsyncMock) as run,
+        patch.object(IssueCommentHandler, "handle", new_callable=AsyncMock) as answer,
+    ):
+        await dispatch(
+            "issue_comment",
+            sample_comment_payload,
+            BOT,
+            forge_client=AsyncMock(),
+            llm_client=AsyncMock(),
+            settings=settings,
+        )
+    run.assert_awaited_once()
+    answer.assert_not_awaited()
+    assert run.await_args_list[0].args[1].language == "python"
