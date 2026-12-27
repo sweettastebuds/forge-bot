@@ -23,6 +23,23 @@ Then add a webhook on your Gitea/Forgejo repo:
 4. Processes events in background: fetches diffs/context, calls LLM, posts comments
 5. Optionally runs code in ephemeral Docker containers via DinD
 
+### Per-PR CodeGraph workspaces
+
+With `SANDBOX_WORKSPACE_ENABLED=true` (the default), a PR review uses two
+short-lived containers. The writable, networked checkout container clones the
+exact PR head with a temporary askpass helper; the helper and token are removed
+before the checkout container is destroyed. The review container is read-only
+and network-free, shares only the checkout volume, and exposes bounded CodeGraph
+queries to the review agent. Workspace setup failures fall back to the existing
+API-diff review.
+
+Compose runs a `codegraph-image` one-shot service before the web and worker
+containers. It preloads the checkout image and builds the pinned
+`Dockerfile.codegraph` image into the same DinD daemon used by PR workspaces.
+Only that Dockerfile is mounted as build context, so `.env` and the rest of the
+checkout are not sent to the daemon. See [docs/tdd.md](docs/tdd.md) for the
+lifecycle and deployment details.
+
 ## Trigger Conditions
 
 | Event | When bot acts |

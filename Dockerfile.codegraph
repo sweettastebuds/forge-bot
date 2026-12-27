@@ -1,0 +1,9 @@
+FROM node:22-slim
+
+# The review container is network-free at runtime, so the CLI and its native
+# dependencies are installed while building the image, not during a PR review.
+RUN npm install --global @colbymchenry/codegraph@1.6.0 \
+    && npm cache clean --force
+
+WORKDIR /workspace
+CMD ["codegraph", "--help"]

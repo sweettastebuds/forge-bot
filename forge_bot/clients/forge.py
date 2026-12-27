@@ -7,6 +7,7 @@ from urllib.parse import quote
 import httpx
 
 from forge_bot.config import Settings
+from forge_bot.durable import forge_post_comment_step
 from forge_bot.models import WebhookUser
 
 logger = logging.getLogger("forge_bot.clients.forge")
@@ -37,13 +38,9 @@ class ForgeClient:
         data = resp.json()
         return WebhookUser(id=data["id"], login=data["login"])
 
-    async def get_pull_request(
-        self, owner: str, repo: str, pull_index: int
-    ) -> dict[str, Any]:
+    async def get_pull_request(self, owner: str, repo: str, pull_index: int) -> dict[str, Any]:
         """GET /repos/{owner}/{repo}/pulls/{index} — current PR metadata."""
-        resp = await self._client.get(
-            f"/repos/{owner}/{repo}/pulls/{pull_index}"
-        )
+        resp = await self._client.get(f"/repos/{owner}/{repo}/pulls/{pull_index}")
         resp.raise_for_status()
         return resp.json()
 
@@ -51,15 +48,11 @@ class ForgeClient:
         self, owner: str, repo: str, issue_index: int
     ) -> list[dict[str, Any]]:
         """GET /repos/{owner}/{repo}/issues/{index}/comments."""
-        resp = await self._client.get(
-            f"/repos/{owner}/{repo}/issues/{issue_index}/comments"
-        )
+        resp = await self._client.get(f"/repos/{owner}/{repo}/issues/{issue_index}/comments")
         resp.raise_for_status()
         return resp.json()
 
-    async def get_pull_diff(
-        self, owner: str, repo: str, pull_index: int
-    ) -> str:
+    async def get_pull_diff(self, owner: str, repo: str, pull_index: int) -> str:
         """GET /repos/{owner}/{repo}/pulls/{index}.diff — raw unified diff."""
         resp = await self._client.get(
             f"/repos/{owner}/{repo}/pulls/{pull_index}.diff",
@@ -68,20 +61,46 @@ class ForgeClient:
         resp.raise_for_status()
         return resp.text
 
-    async def get_pull_files(
-        self, owner: str, repo: str, pull_index: int
-    ) -> list[dict[str, Any]]:
-        """GET /repos/{owner}/{repo}/pulls/{index}/files — changed file list."""
+    async def get_pull_compare_diff(
+        self,
+        owner: str,
+        repo: str,
+        base: str,
+        head: str,
+    ) -> str:
+        """GET a raw diff between two refs for incremental PR reviews."""
+        encoded_base = quote(base, safe="")
+        encoded_head = quote(head, safe="")
         resp = await self._client.get(
-            f"/repos/{owner}/{repo}/pulls/{pull_index}/files"
+            f"/repos/{owner}/{repo}/compare/{encoded_base}...{encoded_head}",
+            params={"output": "diff"},
+            headers={"Accept": "text/plain"},
         )
+        resp.raise_for_status()
+        return resp.text
+
+    async def get_pull_files(self, owner: str, repo: str, pull_index: int) -> list[dict[str, Any]]:
+        """GET /repos/{owner}/{repo}/pulls/{index}/files — changed file list."""
+        resp = await self._client.get(f"/repos/{owner}/{repo}/pulls/{pull_index}/files")
         resp.raise_for_status()
         return resp.json()
 
     async def post_comment(
         self, owner: str, repo: str, issue_index: int, body: str
     ) -> dict[str, Any]:
-        """POST /repos/{owner}/{repo}/issues/{index}/comments."""
+        """Post a comment through its durable step in worker workflows."""
+        return await forge_post_comment_step(
+            self,
+            owner,
+            repo,
+            issue_index,
+            body,
+        )
+
+    async def _post_comment(
+        self, owner: str, repo: str, issue_index: int, body: str
+    ) -> dict[str, Any]:
+        """Raw Forge API operation wrapped by the durable step boundary."""
         resp = await self._client.post(
             f"/repos/{owner}/{repo}/issues/{issue_index}/comments",
             json={"body": body},
@@ -89,9 +108,7 @@ class ForgeClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def get_file_content(
-        self, owner: str, repo: str, filepath: str, ref: str = ""
-    ) -> str:
+    async def get_file_content(self, owner: str, repo: str, filepath: str, ref: str = "") -> str:
         """GET /repos/{owner}/{repo}/raw/{filepath}?ref={ref} — file content."""
         params = {}
         if ref:
@@ -125,13 +142,9 @@ class ForgeClient:
         data = resp.json()
         return data.get("tree", [])
 
-    async def get_commit(
-        self, owner: str, repo: str, sha: str
-    ) -> dict[str, Any]:
+    async def get_commit(self, owner: str, repo: str, sha: str) -> dict[str, Any]:
         """GET /repos/{owner}/{repo}/git/commits/{sha} — single commit info."""
-        resp = await self._client.get(
-            f"/repos/{owner}/{repo}/git/commits/{sha}"
-        )
+        resp = await self._client.get(f"/repos/{owner}/{repo}/git/commits/{sha}")
         resp.raise_for_status()
         return resp.json()
 

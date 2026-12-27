@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 
 class WebhookUser(BaseModel):
@@ -25,6 +25,11 @@ class BranchRef(BaseModel):
 
     ref: str
     sha: str
+    # Gitea omits this for some same-repository payloads, but fork heads carry
+    # their own repository and clone URL.  Keep it optional for compatibility.
+    repo: Repository | None = Field(
+        default=None, validation_alias=AliasChoices("repo", "repository")
+    )
 
 
 class PullRequest(BaseModel):

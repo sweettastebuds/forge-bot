@@ -107,6 +107,16 @@ class Settings(BaseSettings):
         description="Comma-separated names of installed forge_bot.plugins entry points",
     )
 
+    # --- Durable DBOS/Postgres queue ---
+    # The URL is hidden from repr because it can contain a database password.
+    dbos_database_url: str = Field(
+        default="postgresql://postgres@postgres:5432/forge_bot",
+        repr=False,
+        description="Postgres connection used by DBOS for jobs, dedup, and diff state",
+    )
+    dbos_queue_concurrency: int = Field(default=4, ge=1)
+    dbos_worker_concurrency: int = Field(default=2, ge=1)
+
     # --- Sandbox ---
     sandbox_enabled: bool = Field(default=True)
     sandbox_timeout: int = Field(default=60, description="Max execution time in seconds")
@@ -120,6 +130,15 @@ class Settings(BaseSettings):
         default="",
         description="Path to custom sandbox-images.json override",
     )
+
+    # --- Per-PR authenticated checkout and CodeGraph workspace ---
+    # Independent of sandbox_enabled: /run keeps its existing container policy.
+    sandbox_workspace_enabled: bool = Field(default=True)
+    sandbox_checkout_image: str = Field(default="alpine/git:v2.47.1")
+    sandbox_review_image: str = Field(default="forge-bot-codegraph:1.6.0")
+    sandbox_checkout_volume_prefix: str = Field(default="forge-checkout")
+    sandbox_git_timeout: int = Field(default=300, ge=1)
+    sandbox_codegraph_timeout: int = Field(default=300, ge=1)
 
     # --- RAG (optional) ---
     rag_enabled: bool = Field(default=False)

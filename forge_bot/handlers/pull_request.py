@@ -2,8 +2,20 @@
 
 import logging
 
+from forge_bot.clients.forge import ForgeClient
+from forge_bot.clients.llm import LLMClient
+from forge_bot.config import Settings
 from forge_bot.handlers.base import BaseHandler
 from forge_bot.models import IssueCommentEvent, PullRequest, PullRequestEvent
+from forge_bot.sandbox.workspace import (
+    CheckoutSpec,
+    RepositoryWorkspace,
+    WorkspaceError,
+    WorkspaceFactory,
+    validated_clone_url,
+)
+from forge_bot.services.diff import select_review_diff
+from forge_bot.services.diff_state import DiffStateStore, InMemoryDiffStateStore
 from forge_bot.utils.logsafe import log_exception
 
 logger = logging.getLogger("forge_bot.handlers.pull_request")
@@ -14,6 +26,87 @@ _MAX_DIFF_CHARS = 30_000
 
 class PullRequestHandler(BaseHandler):
     """Review PRs on opened/synchronized by posting an LLM-generated summary."""
+
+    def __init__(
+        self,
+        forge_client: ForgeClient,
+        llm_client: LLMClient,
+        settings: Settings,
+        bot_username: str,
+        *,
+        diff_state_store: DiffStateStore | None = None,
+        workspace_factory: WorkspaceFactory | None = None,
+    ) -> None:
+        super().__init__(forge_client, llm_client, settings, bot_username)
+        # Direct callers get isolated in-memory state; the durable worker always
+        # injects DBOSDiffStateStore explicitly.
+        self._diff_state = diff_state_store or InMemoryDiffStateStore()
+        self._workspace_factory = workspace_factory
+
+    async def _checkout_spec(self, event: PullRequestEvent) -> CheckoutSpec:
+        """Resolve the head repository, including fork heads, before checkout."""
+        owner, repo = event.repository.full_name.split("/", 1)
+        pull_request = event.pull_request
+        head_repo = pull_request.head.repo
+        if head_repo is None:
+            # Some webhook payloads omit head.repo.  The API is the source of
+            # truth for a fork; never silently checkout the base repository.
+            try:
+                current_data = await self.forge.get_pull_request(owner, repo, pull_request.number)
+                current = PullRequest.model_validate(current_data)
+            except Exception:
+                raise WorkspaceError("current pull request metadata is unavailable") from None
+            if (
+                current.head.sha != pull_request.head.sha
+                or current.head.ref != pull_request.head.ref
+            ):
+                raise WorkspaceError("pull request head changed while preparing workspace")
+            head_repo = current.head.repo
+        if head_repo is None:
+            raise WorkspaceError("pull request head repository metadata is unavailable")
+        return CheckoutSpec(
+            clone_url=validated_clone_url(self.settings.forge_instance_url, head_repo),
+            ref=pull_request.head.ref,
+            sha=pull_request.head.sha,
+            owner=owner,
+            repo=repo,
+            pull_number=pull_request.number,
+            head_full_name=head_repo.full_name,
+        )
+
+    async def _open_workspace(
+        self, event: PullRequestEvent
+    ) -> RepositoryWorkspace | None:
+        if self._workspace_factory is None:
+            return None
+        try:
+            spec = await self._checkout_spec(event)
+            return await self._workspace_factory.create(
+                spec,
+                token=self.settings.forge_api_token,
+                username=self.bot_username,
+            )
+        except Exception:
+            # Workspace context is optional; the existing API-diff review remains
+            # available when Docker, an image, or fork metadata is unavailable.
+            log_exception(
+                logger,
+                "PR workspace unavailable for %s#%d; using API context",
+                event.repository.full_name,
+                event.pull_request.number,
+                level=logging.WARNING,
+            )
+            return None
+
+    @staticmethod
+    async def _close_workspace(workspace: RepositoryWorkspace | None) -> None:
+        if workspace is None:
+            return
+        try:
+            await workspace.close()
+        except Exception as exc:
+            # Cleanup is best effort and must not replace the review result.
+            logger.warning("PR workspace close failed (%s)", type(exc).__name__)
 
     async def handle(self, event: PullRequestEvent) -> None:
         owner, repo = event.repository.full_name.split("/", 1)
@@ -27,12 +120,14 @@ class PullRequestHandler(BaseHandler):
             event.sender.login,
         )
 
-        # Fetch diff and changed file list in parallel-safe order. Each is
-        # optional context: a failed one is logged as its type and stack
-        # (third-party exception text can hold endpoints, keys, and paths)
-        # and skipped.
+        # Select the review context. Incremental selection is limited to
+        # synchronized events with a prior successful review; all other cases
+        # retain the full PR diff fallback.
         try:
-            diff_text = await self.forge.get_pull_diff(owner, repo, pr_num)
+            selection = await select_review_diff(
+                self.forge, self._diff_state, event
+            )
+            diff_text = selection.text
         except Exception:
             log_exception(
                 logger, "Failed to fetch diff for %s#%d",
@@ -103,18 +198,31 @@ class PullRequestHandler(BaseHandler):
         # User message = PR description + file list + diff.
         user_message = self._build_user_message(event, file_summary, diff_text)
 
-        # Call the LLM.
+        # Call the LLM. A fallback error comment must not become a reviewed
+        # checkpoint: a later synchronized event should retry the real review.
+        review_succeeded = False
+        workspace = await self._open_workspace(event)
+        context = {
+            "owner": owner,
+            "repo": repo,
+            "ref": event.pull_request.head.ref,
+            "pull_index": str(pr_num),
+        }
         try:
-            review = await self.llm.chat(
-                system_prompt,
-                user_message,
-                context={
-                    "owner": owner,
-                    "repo": repo,
-                    "ref": event.pull_request.head.ref,
-                    "pull_index": str(pr_num),
-                },
-            )
+            if workspace is None:
+                review = await self.llm.chat(
+                    system_prompt,
+                    user_message,
+                    context=context,
+                )
+            else:
+                review = await self.llm.chat(
+                    system_prompt,
+                    user_message,
+                    context=context,
+                    sandbox_query=workspace.query,
+                )
+            review_succeeded = True
         except Exception:
             log_exception(
                 logger, "LLM call failed for PR %s#%d",
@@ -124,11 +232,32 @@ class PullRequestHandler(BaseHandler):
                 "Sorry, I encountered an error while reviewing this PR. "
                 "Please try again later."
             )
+        finally:
+            await self._close_workspace(workspace)
 
         # Post the review as a regular comment (inline reviews are unreliable).
         try:
             await self.forge.post_comment(owner, repo, pr_num, review)
             logger.info("Posted review on %s#%d", event.repository.full_name, pr_num)
+            if review_succeeded:
+                try:
+                    await self._diff_state.mark(
+                        owner,
+                        repo,
+                        pr_num,
+                        event.pull_request.head.sha,
+                        event.pull_request.base.sha,
+                    )
+                except Exception:
+                    # The comment is already visible. Keep the review result,
+                    # but make the missing checkpoint explicit for the operator.
+                    log_exception(
+                        logger,
+                        "Failed to save review checkpoint for %s#%d",
+                        event.repository.full_name,
+                        pr_num,
+                        level=logging.WARNING,
+                    )
         except Exception:
             log_exception(
                 logger,

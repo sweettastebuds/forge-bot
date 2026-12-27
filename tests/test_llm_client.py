@@ -17,6 +17,9 @@ class _FakeRuntime:
         self.run = AsyncMock(return_value="agent reply")
         self.close = AsyncMock()
 
+    def validate_requested_skills(self, requested_skills: tuple[str, ...]) -> list[str]:
+        return list(requested_skills)
+
 
 @pytest.fixture
 def settings() -> Settings:
@@ -66,6 +69,18 @@ async def test_chat_forwards_requested_skills(settings: Settings) -> None:
     await_args = runtime.run.await_args
     assert await_args is not None
     assert await_args.kwargs["requested_skills"] == ["code-review"]
+
+
+async def test_chat_forwards_sandbox_query(settings: Settings) -> None:
+    runtime = _FakeRuntime()
+    client = LLMClient(settings, agent_runtime=cast(AgentRuntime, runtime))
+    query = AsyncMock(return_value="indexed")
+
+    await client.chat("System", "Hello", sandbox_query=query)
+
+    await_args = runtime.run.await_args
+    assert await_args is not None
+    assert await_args.kwargs["sandbox_query"] is query
 
 
 async def test_runtime_is_created_even_when_legacy_flag_is_false(

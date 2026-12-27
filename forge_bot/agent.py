@@ -29,6 +29,7 @@ from forge_bot.extensions import ExtensionError
 from forge_bot.extensions.mcp import MCPRegistry
 from forge_bot.extensions.plugins import PluginRegistry
 from forge_bot.extensions.skills import SkillRegistry
+from forge_bot.sandbox.workspace import SandboxQuery
 
 _MAX_FILE_CHARS = 8_000
 _MAX_TREE_ENTRIES = 200
@@ -44,6 +45,7 @@ class AgentDeps:
     system_prompt: str
     context: dict[str, str] = field(default_factory=dict)
     forge: ForgeClient | None = None
+    sandbox_query: SandboxQuery | None = None
 
 
 def _dynamic_instructions(ctx: RunContext[AgentDeps]) -> str:
@@ -89,9 +91,7 @@ def _forge_capability() -> Capability[AgentDeps]:
     )
 
     @capability.tool
-    async def forge_get_file_content(
-        ctx: RunContext[AgentDeps], path: str, ref: str = ""
-    ) -> str:
+    async def forge_get_file_content(ctx: RunContext[AgentDeps], path: str, ref: str = "") -> str:
         """Read a text file from the current repository, optionally at a ref."""
         if ctx.deps.forge is None:
             raise RuntimeError("Forge client is not configured")
@@ -109,7 +109,7 @@ def _forge_capability() -> Capability[AgentDeps]:
         owner, repo, default_ref = _repo_context(ctx)
         tree = await ctx.deps.forge.get_repo_tree(owner, repo, ref=ref or default_ref)
         paths = [entry.get("path", "") for entry in tree if entry.get("type") == "blob"]
-        paths = [path for path in paths if path][: _MAX_TREE_ENTRIES]
+        paths = [path for path in paths if path][:_MAX_TREE_ENTRIES]
         return "\n".join(paths) if paths else "No files found."
 
     @capability.tool
@@ -138,6 +138,23 @@ def _forge_capability() -> Capability[AgentDeps]:
         owner, repo, _ = _repo_context(ctx)
         files = await ctx.deps.forge.get_pull_files(owner, repo, pull_index)
         return _json_text(files)
+
+    return capability
+
+
+def _sandbox_capability() -> Capability[AgentDeps]:
+    """Expose only the bounded query for the current PR workspace."""
+    capability: Capability[AgentDeps] = Capability(
+        id="sandbox",
+        description="Search symbols in the isolated pull request checkout.",
+    )
+
+    @capability.tool
+    async def sandbox_query(ctx: RunContext[AgentDeps], search: str) -> str:
+        """Search the indexed pull request checkout for code symbols."""
+        if ctx.deps.sandbox_query is None:
+            raise RuntimeError("Pull request workspace is not configured")
+        return await ctx.deps.sandbox_query(search)
 
     return capability
 
@@ -172,9 +189,7 @@ class AgentRuntime:
     ) -> None:
         self._settings = settings
         self._forge_client = forge_client
-        self._skills = skills or SkillRegistry(
-            [settings.skills_dir] if settings.skills_dir else []
-        )
+        self._skills = skills or SkillRegistry([settings.skills_dir] if settings.skills_dir else [])
         self._mcp = mcp_registry or MCPRegistry.from_settings(settings)
         self._plugins = plugin_registry or PluginRegistry(
             settings.enabled_plugins, skills=self._skills
@@ -234,6 +249,10 @@ class AgentRuntime:
                 await self._agent.__aenter__()
                 self._context_entered = True
 
+    def validate_requested_skills(self, requested_skills: Sequence[str]) -> list[str]:
+        """Validate explicit skill names before entering a durable step."""
+        return self._skills.validate_requested_skills(requested_skills)
+
     async def run(
         self,
         system_prompt: str,
@@ -243,6 +262,7 @@ class AgentRuntime:
         max_tokens: int | None = None,
         context: Mapping[str, str] | None = None,
         requested_skills: Sequence[str] = (),
+        sandbox_query: SandboxQuery | None = None,
     ) -> str:
         """Run one agent request with bounded usage and per-run settings.
 
@@ -258,8 +278,16 @@ class AgentRuntime:
             system_prompt=prompt,
             context=dict(context or {}),
             forge=self._forge_client,
+            sandbox_query=sandbox_query,
         )
         await self._ensure_context()
+        run_options: dict[str, Any] = {}
+        if sandbox_query is not None:
+            sandbox_capability = _sandbox_capability()
+            _validate_capability_ids([*self._capabilities, sandbox_capability])
+            # Per-run capabilities merge with, rather than replace, Forge and
+            # extension tools already registered on the agent.
+            run_options["capabilities"] = [sandbox_capability]
         result = await self._agent.run(
             user_message,
             deps=deps,
@@ -276,6 +304,7 @@ class AgentRuntime:
                 per_request_input_tokens_limit=self._settings.llm_context_window,
             ),
             timeout=float(self._settings.llm_timeout),
+            **run_options,
         )
         return result.output
 

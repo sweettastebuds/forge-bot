@@ -1,3 +1,56 @@
+x-forge-bot-environment: &forge-bot-environment
+  # Gitea/Forgejo connection
+  - FORGE_INSTANCE_URL=${FORGE_INSTANCE_URL}
+  - FORGE_API_TOKEN=${FORGE_API_TOKEN}
+  - FORGE_WEBHOOK_SECRET=${FORGE_WEBHOOK_SECRET}
+  # LLM connection
+  - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
+  - LLM_API_KEY=${LLM_API_KEY}
+  - LLM_MODEL=${LLM_MODEL:-gpt-4o}
+  - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.2}
+  - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
+  - LLM_TIMEOUT=${LLM_TIMEOUT:-120}
+  - LLM_MAX_CONCURRENT=${LLM_MAX_CONCURRENT:-3}
+  - LLM_CONTEXT_WINDOW=${LLM_CONTEXT_WINDOW:-8192}
+  # Agent extensions. Skills and operator configuration are mounted below.
+  - SKILLS_DIR=${SKILLS_DIR:-skills}
+  - MCP_CONFIG_FILE=${MCP_CONFIG_FILE:-}
+  - MCP_SERVERS=${MCP_SERVERS:-[]}
+  - ENABLED_PLUGINS=${ENABLED_PLUGINS:-}
+  # Durable DBOS/Postgres queue
+  - DBOS_DATABASE_URL=${DBOS_DATABASE_URL:-postgresql://postgres@postgres:5432/forge_bot}
+  - DBOS_QUEUE_CONCURRENCY=${DBOS_QUEUE_CONCURRENCY:-4}
+  - DBOS_WORKER_CONCURRENCY=${DBOS_WORKER_CONCURRENCY:-2}
+  # Sandbox
+  - SANDBOX_ENABLED=${SANDBOX_ENABLED:-true}
+  - SANDBOX_TIMEOUT=${SANDBOX_TIMEOUT:-60}
+  - SANDBOX_MEMORY=${SANDBOX_MEMORY:-512m}
+  - SANDBOX_CPUS=${SANDBOX_CPUS:-1.0}
+  - SANDBOX_PREPULL_IMAGES=${SANDBOX_PREPULL_IMAGES:-python,node}
+  - SANDBOX_IMAGES_FILE=${SANDBOX_IMAGES_FILE:-}
+  - SANDBOX_WORKSPACE_ENABLED=${SANDBOX_WORKSPACE_ENABLED:-true}
+  - SANDBOX_CHECKOUT_IMAGE=${SANDBOX_CHECKOUT_IMAGE:-alpine/git:v2.47.1}
+  - SANDBOX_REVIEW_IMAGE=${SANDBOX_REVIEW_IMAGE:-forge-bot-codegraph:1.6.0}
+  - SANDBOX_CHECKOUT_VOLUME_PREFIX=${SANDBOX_CHECKOUT_VOLUME_PREFIX:-forge-checkout}
+  - SANDBOX_GIT_TIMEOUT=${SANDBOX_GIT_TIMEOUT:-300}
+  - SANDBOX_CODEGRAPH_TIMEOUT=${SANDBOX_CODEGRAPH_TIMEOUT:-300}
+  # RAG (optional). The shipped image cannot run it; see docs/rag.md.
+  - RAG_ENABLED=${RAG_ENABLED:-false}
+  - RAG_EMBED_MODEL=${RAG_EMBED_MODEL:-all-MiniLM-L6-v2}
+  - RAG_EMBED_URL=${RAG_EMBED_URL:-}
+  - RAG_CHUNK_SIZE=${RAG_CHUNK_SIZE:-1500}
+  - RAG_CHUNK_OVERLAP=${RAG_CHUNK_OVERLAP:-200}
+  - RAG_TOP_K=${RAG_TOP_K:-10}
+  - RAG_MAX_CONTEXT_TOKENS=${RAG_MAX_CONTEXT_TOKENS:-4000}
+  - RAG_STORE_PATH=${RAG_STORE_PATH:-/data/chromadb}
+  # General
+  - LOG_LEVEL=${LOG_LEVEL:-INFO}
+  - BOT_COMMAND_PREFIX=${BOT_COMMAND_PREFIX:-/}
+  # Sandbox access: the Docker daemon sidecar, over TLS
+  - DOCKER_HOST=tcp://dind:2376
+  - DOCKER_TLS_VERIFY=1
+  - DOCKER_CERT_PATH=/certs/client
+
 services:
   forge-bot:
     build: .
@@ -5,51 +58,7 @@ services:
     restart: unless-stopped
     ports:
       - "${WEBHOOK_PORT:-8080}:8080"
-    # Each fallback is the default that Settings declares. An unset variable
-    # therefore leaves the container on the code's own default, and
-    # tests/test_deployment.py holds the two lists equal.
-    environment:
-      # Gitea/Forgejo connection
-      - FORGE_INSTANCE_URL=${FORGE_INSTANCE_URL}
-      - FORGE_API_TOKEN=${FORGE_API_TOKEN}
-      - FORGE_WEBHOOK_SECRET=${FORGE_WEBHOOK_SECRET}
-      # LLM connection
-      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
-      - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-gpt-4o}
-      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.2}
-      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
-      - LLM_TIMEOUT=${LLM_TIMEOUT:-120}
-      - LLM_MAX_CONCURRENT=${LLM_MAX_CONCURRENT:-3}
-      - LLM_CONTEXT_WINDOW=${LLM_CONTEXT_WINDOW:-8192}
-      # Agent extensions. Skills and operator configuration are mounted below.
-      - SKILLS_DIR=${SKILLS_DIR:-skills}
-      - MCP_CONFIG_FILE=${MCP_CONFIG_FILE:-}
-      - MCP_SERVERS=${MCP_SERVERS:-[]}
-      - ENABLED_PLUGINS=${ENABLED_PLUGINS:-}
-      # Sandbox
-      - SANDBOX_ENABLED=${SANDBOX_ENABLED:-true}
-      - SANDBOX_TIMEOUT=${SANDBOX_TIMEOUT:-60}
-      - SANDBOX_MEMORY=${SANDBOX_MEMORY:-512m}
-      - SANDBOX_CPUS=${SANDBOX_CPUS:-1.0}
-      - SANDBOX_PREPULL_IMAGES=${SANDBOX_PREPULL_IMAGES:-python,node}
-      - SANDBOX_IMAGES_FILE=${SANDBOX_IMAGES_FILE:-}
-      # RAG (optional). The shipped image cannot run it; see docs/rag.md.
-      - RAG_ENABLED=${RAG_ENABLED:-false}
-      - RAG_EMBED_MODEL=${RAG_EMBED_MODEL:-all-MiniLM-L6-v2}
-      - RAG_EMBED_URL=${RAG_EMBED_URL:-}
-      - RAG_CHUNK_SIZE=${RAG_CHUNK_SIZE:-1500}
-      - RAG_CHUNK_OVERLAP=${RAG_CHUNK_OVERLAP:-200}
-      - RAG_TOP_K=${RAG_TOP_K:-10}
-      - RAG_MAX_CONTEXT_TOKENS=${RAG_MAX_CONTEXT_TOKENS:-4000}
-      - RAG_STORE_PATH=${RAG_STORE_PATH:-/data/chromadb}
-      # General
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - BOT_COMMAND_PREFIX=${BOT_COMMAND_PREFIX:-/}
-      # Sandbox access: the Docker daemon sidecar, over TLS
-      - DOCKER_HOST=tcp://dind:2376
-      - DOCKER_TLS_VERIFY=1
-      - DOCKER_CERT_PATH=/certs/client
+    environment: *forge-bot-environment
     volumes:
       - forge-data:/data
       - dind-certs:/certs:ro
@@ -60,6 +69,46 @@ services:
     depends_on:
       dind:
         condition: service_healthy
+      codegraph-image:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  forge-bot-worker:
+    build: .
+    container_name: forge-bot-worker
+    restart: unless-stopped
+    command: ["python", "-m", "forge_bot.worker"]
+    environment: *forge-bot-environment
+    volumes:
+      - forge-data:/data
+      - dind-certs:/certs:ro
+      - ./skills:/app/skills:ro
+      - ./config:/app/config:ro
+    depends_on:
+      dind:
+        condition: service_healthy
+      codegraph-image:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: forge-bot-postgres
+    restart: unless-stopped
+    # The database is only reachable on the private Compose network. Do not
+    # publish this port when deploying beyond a local/single-host installation.
+    environment:
+      - POSTGRES_DB=forge_bot
+      - POSTGRES_HOST_AUTH_METHOD=trust
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d forge_bot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   dind:
     image: docker:27-dind
@@ -79,6 +128,39 @@ services:
       timeout: 5s
       retries: 3
 
+  # Compose builds on the host daemon, but PR containers use the separate DinD
+  # daemon. This one-shot client loads the required images into that daemon.
+  # Only the Dockerfile is mounted: this image has no COPY steps, so .env and
+  # the rest of the checkout never enter the build context.
+  codegraph-image:
+    image: docker:27-cli
+    restart: "no"
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      # The single-file image needs no BuildKit service in the DinD sidecar.
+      - DOCKER_BUILDKIT=0
+    volumes:
+      - ./Dockerfile.codegraph:/src/Dockerfile.codegraph:ro
+      - dind-certs:/certs:ro
+    command:
+      - sh
+      - -ec
+      - |
+        docker -H tcp://dind:2376 --tlsverify \
+          --tlscacert /certs/client/ca.pem \
+          --tlscert /certs/client/cert.pem \
+          --tlskey /certs/client/key.pem \
+          pull "${SANDBOX_CHECKOUT_IMAGE:-alpine/git:v2.47.1}"
+        docker -H tcp://dind:2376 --tlsverify \
+          --tlscacert /certs/client/ca.pem \
+          --tlscert /certs/client/cert.pem \
+          --tlskey /certs/client/key.pem \
+          build -f /src/Dockerfile.codegraph \
+          -t "${SANDBOX_REVIEW_IMAGE:-forge-bot-codegraph:1.6.0}" \
+          /src
+
   # Enable with: docker compose --profile local-llm up -d
   ollama:
     image: ollama/ollama:latest
@@ -94,4 +176,5 @@ volumes:
   forge-data:
   dind-certs:
   dind-storage:
+  postgres-data:
   ollama-models:

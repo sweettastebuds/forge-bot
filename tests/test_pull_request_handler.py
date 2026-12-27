@@ -1,5 +1,7 @@
 """Tests for forge_bot.handlers.pull_request."""
 
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +13,7 @@ from forge_bot.config import Settings
 from forge_bot.extensions.skills import SkillRegistry
 from forge_bot.handlers.pull_request import PullRequestHandler
 from forge_bot.models import IssueCommentEvent, PullRequestEvent
+from forge_bot.sandbox.workspace import WorkspaceFactory
 
 SAMPLE_DIFF = """\
 diff --git a/server.py b/server.py
@@ -220,6 +223,64 @@ async def test_review_survives_skill_commands_in_pr_content(
     mock_forge.post_comment.assert_awaited_once_with(
         "owner", "repo", 1, "success (no tool calls)"
     )
+
+
+async def test_handle_uses_workspace_query_and_closes_it(
+    sample_pr_payload: dict,
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    sample_pr_payload["pull_request"]["head"]["repo"] = {
+        "full_name": "owner/repo",
+        "clone_url": "https://gitea.example.com/owner/repo.git",
+        "default_branch": "main",
+    }
+    event = PullRequestEvent.model_validate(sample_pr_payload)
+    workspace = SimpleNamespace(
+        query=AsyncMock(return_value="indexed symbols"), close=AsyncMock()
+    )
+    factory = SimpleNamespace(create=AsyncMock(return_value=workspace))
+    handler = PullRequestHandler(
+        mock_forge,
+        mock_llm,
+        settings,
+        "forge-bot",
+        workspace_factory=cast(WorkspaceFactory, factory),
+    )
+
+    await handler.handle(event)
+
+    factory.create.assert_awaited_once()
+    assert factory.create.await_args.kwargs["token"] == "test-token"
+    assert mock_llm.chat.call_args.kwargs["sandbox_query"] is workspace.query
+    workspace.close.assert_awaited_once()
+
+
+async def test_workspace_failure_falls_back_to_api_diff(
+    sample_pr_payload: dict,
+    mock_forge: AsyncMock,
+    mock_llm: AsyncMock,
+    settings: Settings,
+):
+    sample_pr_payload["pull_request"]["head"]["repo"] = {
+        "full_name": "owner/repo",
+        "clone_url": "https://gitea.example.com/owner/repo.git",
+        "default_branch": "main",
+    }
+    factory = SimpleNamespace(create=AsyncMock(side_effect=RuntimeError("Docker unavailable")))
+    handler = PullRequestHandler(
+        mock_forge,
+        mock_llm,
+        settings,
+        "forge-bot",
+        workspace_factory=cast(WorkspaceFactory, factory),
+    )
+
+    await handler.handle(PullRequestEvent.model_validate(sample_pr_payload))
+
+    assert "sandbox_query" not in mock_llm.chat.call_args.kwargs
+    mock_forge.post_comment.assert_awaited_once()
 
 
 async def test_handle_review_uses_fresh_metadata_and_current_diff(

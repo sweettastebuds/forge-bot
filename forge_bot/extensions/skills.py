@@ -231,9 +231,7 @@ class Skill:
                 "with no leading, trailing, or consecutive hyphens"
             )
         if skill_path.parent.name != name:
-            raise SkillError(
-                f"{skill_path}: skill name {name!r} must match its parent directory"
-            )
+            raise SkillError(f"{skill_path}: skill name {name!r} must match its parent directory")
 
         description = _required_string(data, "description", skill_path)
         if len(description) > 1024:
@@ -253,9 +251,7 @@ class Skill:
 
         raw_allowed_tools = data.get("allowed-tools", "")
         if not isinstance(raw_allowed_tools, str):
-            raise SkillError(
-                f"{skill_path}: allowed-tools must be a space-separated string"
-            )
+            raise SkillError(f"{skill_path}: allowed-tools must be a space-separated string")
         allowed_tools = tuple(raw_allowed_tools.split())
 
         body = "".join(lines[closing + 1 :]).lstrip("\r\n")
@@ -301,11 +297,7 @@ class SkillRegistry:
             root_path = Path(root)
             if not root_path.exists():
                 continue
-            candidates = (
-                [root_path]
-                if root_path.is_file()
-                else sorted(root_path.rglob("SKILL.md"))
-            )
+            candidates = [root_path] if root_path.is_file() else sorted(root_path.rglob("SKILL.md"))
             for candidate in candidates:
                 self.add_path(candidate)
 
@@ -355,6 +347,14 @@ class SkillRegistry:
         """Build deferred capabilities for all registered skills."""
         return [skill.capability() for skill in self.skills]
 
+    def validate_requested_skills(self, requested_skills: Iterable[str]) -> list[str]:
+        """Return normalized names after reporting every unknown name at once."""
+        names = list(dict.fromkeys(name.lower() for name in requested_skills))
+        unknown = [name for name in names if name not in self._skills]
+        if unknown:
+            raise self._unknown(unknown) from None
+        return names
+
     def prompt_with_requested_skills(
         self, system_prompt: str, requested_skills: Iterable[str] = ()
     ) -> str:
@@ -365,22 +365,15 @@ class SkillRegistry:
         arrive through this argument alone: untrusted text such as pull request
         diffs and comment bodies is never scanned for ``/skill`` here.
         """
-        names = list(dict.fromkeys(name.lower() for name in requested_skills))
+        names = self.validate_requested_skills(requested_skills)
         if not names:
             return system_prompt
-
-        # Every unknown name is reported at once, before any skill is loaded,
-        # so a caller can leave them all out and ask again in one step.
-        unknown = [name for name in names if name not in self._skills]
-        if unknown:
-            raise self._unknown(unknown) from None
 
         sections = [system_prompt.rstrip()]
         for name in names:
             skill = self.get(name)
             sections.append(
-                f"\n\n## Loaded skill: {skill.name}\n"
-                f"{skill.description}\n\n{skill.body}"
+                f"\n\n## Loaded skill: {skill.name}\n{skill.description}\n\n{skill.body}"
             )
         return "".join(sections)
 

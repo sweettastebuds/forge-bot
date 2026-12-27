@@ -5,18 +5,15 @@ import hmac
 import json
 import logging
 import traceback
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from forge_bot.config import ConfigurationError
-from forge_bot.extensions import ExtensionError
-from forge_bot.extensions.mcp import MCPConfigError
-from forge_bot.extensions.plugins import PluginError
-from forge_bot.extensions.skills import SkillError
 from forge_bot.models import WebhookUser
-from forge_bot.server import app
+from forge_bot.server import app, lifespan
 
 TEST_SECRET = "test-secret"
 TEST_ENV = {
@@ -48,22 +45,66 @@ def _set_env(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv(k, v)
 
 
+class _FakeWebhookQueue:
+    def __init__(self) -> None:
+        self.deliveries: set[str] = set()
+        self.fail = False
+        self.closed = False
+
+    async def enqueue(self, event_type: str, payload: dict, delivery_id: str, body: bytes) -> bool:
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        key = f"{event_type}:{delivery_id}"
+        if key in self.deliveries:
+            return True
+        self.deliveries.add(key)
+        return False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def _fake_webhook_queue(monkeypatch: pytest.MonkeyPatch) -> _FakeWebhookQueue:
+    queue = _FakeWebhookQueue()
+    monkeypatch.setattr("forge_bot.server.DBOSWebhookQueue", lambda settings: queue)
+    return queue
+
+
 @pytest.fixture
 async def client():
-    mock_get_self = AsyncMock(return_value=WebhookUser(id=1, login="forge-bot"))
-    with patch("forge_bot.server.ForgeClient.get_self", mock_get_self), \
-         patch("forge_bot.server.ForgeClient.close", AsyncMock()), \
-         patch("forge_bot.server.LLMClient.close", AsyncMock()):
-        async with app.router.lifespan_context(app):
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as c:
-                yield c
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            yield c
 
 
 async def test_health(client: AsyncClient):
     resp = await client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
+
+
+async def test_web_lifespan_does_not_initialize_execution_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The web process only acknowledges deliveries; workers own execution clients."""
+    forge_type = MagicMock()
+    forge_type.return_value.get_self = AsyncMock(return_value=WebhookUser(id=1, login="forge-bot"))
+    forge_type.return_value.close = AsyncMock()
+    llm_type = MagicMock()
+    llm_type.return_value.close = AsyncMock()
+    monkeypatch.setattr("forge_bot.server.ForgeClient", forge_type, raising=False)
+    monkeypatch.setattr("forge_bot.server.LLMClient", llm_type, raising=False)
+    monkeypatch.setenv("SANDBOX_ENABLED", "false")
+
+    web_app = FastAPI(lifespan=lifespan)
+    async with web_app.router.lifespan_context(web_app):
+        assert not hasattr(web_app.state, "forge_client")
+        assert not hasattr(web_app.state, "llm_client")
+
+    forge_type.assert_not_called()
+    llm_type.assert_not_called()
 
 
 async def test_valid_webhook(client: AsyncClient, sample_pr_payload: dict):
@@ -73,6 +114,21 @@ async def test_valid_webhook(client: AsyncClient, sample_pr_payload: dict):
     resp = await client.post("/webhook", content=body, headers=headers)
     assert resp.status_code == 200
     assert resp.text == "OK"
+
+
+async def test_queue_failure_returns_503_for_gitea_retry(
+    client: AsyncClient,
+    _fake_webhook_queue: _FakeWebhookQueue,
+    sample_pr_payload: dict,
+):
+    _fake_webhook_queue.fail = True
+    body = json.dumps(sample_pr_payload).encode()
+    headers = _webhook_headers(body, delivery="retry-uuid")
+
+    resp = await client.post("/webhook", content=body, headers=headers)
+
+    assert resp.status_code == 503
+    assert resp.text == "Queue unavailable"
 
 
 async def test_invalid_signature_returns_403(client: AsyncClient, sample_pr_payload: dict):
@@ -152,103 +208,6 @@ async def test_forgejo_headers_preferred(client: AsyncClient, sample_pr_payload:
     resp = await client.post("/webhook", content=body, headers=headers)
     assert resp.status_code == 200
     assert resp.text == "OK"
-
-
-@pytest.mark.parametrize("error_type", [ExtensionError, SkillError, PluginError, MCPConfigError])
-async def test_lifespan_extension_errors_abort_startup(
-    error_type: type[ExtensionError],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Invalid extensions fail closed instead of selecting another LLM path."""
-    caplog.set_level(logging.ERROR, logger="forge_bot")
-    close_forge = AsyncMock()
-    with (
-        patch(
-            "forge_bot.server.ForgeClient.get_self",
-            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
-        ),
-        patch("forge_bot.server.ForgeClient.close", close_forge),
-        patch("forge_bot.server.LLMClient", side_effect=error_type("secret-configuration")),
-        pytest.raises(ExtensionError) as exc_info,
-    ):
-        async with app.router.lifespan_context(app):
-            pass
-
-    close_forge.assert_awaited_once()
-    # Callers get the base class: the failing class's constructor is not trusted.
-    assert type(exc_info.value) is ExtensionError
-    assert str(exc_info.value) == "Invalid agent extension configuration"
-    assert (
-        "Agent extension initialization failed; startup aborted "
-        f"({error_type.__name__})"
-    ) in caplog.text
-    if error_type is PluginError:
-        # A plugin may have written a PluginError message itself.
-        assert "secret-configuration" not in caplog.text
-    else:
-        # The bot's own loaders write value-free messages; the operator needs them.
-        assert f"{error_type.__name__}: secret-configuration" in caplog.text
-
-
-class _TwoArgumentPluginError(PluginError):
-    """An extension error whose constructor does not take a single message."""
-
-    def __init__(self, first: str, second: int) -> None:
-        super().__init__(first)
-        self.second = second
-
-
-async def test_lifespan_sanitizes_extension_error_subclasses_it_cannot_reconstruct() -> None:
-    """Rebuilding the failing class can itself raise and print the original error."""
-    close_forge = AsyncMock()
-    with (
-        patch(
-            "forge_bot.server.ForgeClient.get_self",
-            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
-        ),
-        patch("forge_bot.server.ForgeClient.close", close_forge),
-        patch(
-            "forge_bot.server.LLMClient",
-            side_effect=_TwoArgumentPluginError("secret-configuration", 1),
-        ),
-        pytest.raises(ExtensionError) as exc_info,
-    ):
-        async with app.router.lifespan_context(app):
-            pass
-
-    rendered = "".join(traceback.format_exception(exc_info.value))
-    assert "secret-configuration" not in rendered
-    close_forge.assert_awaited_once()
-
-
-async def test_lifespan_closes_the_forge_client_on_unexpected_startup_errors(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Failures outside the extension seam close the client and stay out of the log."""
-    caplog.set_level(logging.ERROR, logger="forge_bot")
-    close_forge = AsyncMock()
-    with (
-        patch(
-            "forge_bot.server.ForgeClient.get_self",
-            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
-        ),
-        patch("forge_bot.server.ForgeClient.close", close_forge),
-        patch("forge_bot.server.LLMClient", side_effect=ValueError("not an extension error")),
-        pytest.raises(ExtensionError) as exc_info,
-    ):
-        async with app.router.lifespan_context(app):
-            pass
-
-    close_forge.assert_awaited_once()
-    # The server that prints an unhandled startup error never sees the original.
-    assert type(exc_info.value) is ExtensionError
-    rendered = "".join(traceback.format_exception(exc_info.value))
-    assert "not an extension error" not in rendered
-    assert (
-        "Agent extension initialization failed; startup aborted (ValueError)"
-        in caplog.text
-    )
-    assert "not an extension error" not in caplog.text
 
 
 @pytest.mark.parametrize(

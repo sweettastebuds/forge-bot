@@ -463,6 +463,34 @@ SANDBOX_IMAGES = {
 
 If an image is requested via `/run` but hasn't been pre-pulled, the orchestrator pulls it on demand. The first execution for that image will be slower, but subsequent runs use the cached image. Images not in the registry are rejected with an error comment listing available runtimes.
 
+#### 3.5.1 Per-PR authenticated CodeGraph workspaces
+
+PR reviews can optionally use a repository workspace instead of relying only on
+the API diff. The workspace has two stages:
+
+1. **Checkout:** a writable, networked container clones the exact PR head. The
+   Forge token is delivered through a temporary askpass helper in tmpfs, never
+   through the environment, command arguments, clone URL, repository config, or
+   logs. Upload is verified before use, with an exec-stdin fallback for daemons
+   that acknowledge but do not extract archive uploads. The checked-out SHA is
+   verified, then credentials and the checkout container are removed.
+2. **Review/index:** a read-only, network-free container mounts only the shared
+   checkout volume. It runs `codegraph init -y` followed by the synchronous
+   `codegraph index -q`; the second command is required because `init` can
+   return before the initial index is usable. Agent tools can issue bounded
+   JSON CodeGraph queries, but cannot execute arbitrary container commands.
+
+Cleanup is best effort on every exit path and retries failed container removal
+before deleting the shared volume. If workspace setup fails, the handler logs a
+warning and uses the existing API-diff review rather than blocking the PR.
+
+The review image must exist on the **DinD daemon**, not merely on the Docker
+daemon that built it. Compose's `codegraph-image` one-shot service therefore
+preloads `SANDBOX_CHECKOUT_IMAGE` and builds `SANDBOX_REVIEW_IMAGE` from
+`Dockerfile.codegraph` into DinD before starting the web or worker containers.
+Only `Dockerfile.codegraph` is mounted as its build context; the image has no
+`COPY` steps, and `.env` or other checkout files are not sent to the daemon.
+
 ### 3.6 RAG Context Pipeline (Optional)
 
 The RAG pipeline provides repository-aware context to the LLM, improving response quality for large codebases. It is entirely optional — when disabled, the bot still functions using only the PR diff or issue context.

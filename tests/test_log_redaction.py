@@ -20,12 +20,12 @@ from forge_bot.config import Settings
 from forge_bot.extensions.plugins import PluginError, PluginRegistry
 from forge_bot.handlers.issue_comment import IssueCommentHandler
 from forge_bot.handlers.pull_request import PullRequestHandler
-from forge_bot.models import IssueCommentEvent, PullRequestEvent, WebhookUser
+from forge_bot.models import IssueCommentEvent, PullRequestEvent
 from forge_bot.rag.ingester import Ingester
 from forge_bot.sandbox.images import ImageRegistry
 from forge_bot.sandbox.orchestrator import ExecutionResult, SandboxOrchestrator
 from forge_bot.sandbox.parser import RunCommand
-from forge_bot.server import app, process_webhook
+from forge_bot.workflows import WorkerRuntime
 
 RUN = RunCommand(language="python", code="print(1)", network_enabled=False)
 DIFF = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
@@ -79,9 +79,9 @@ async def _handle_run(
 ) -> None:
     """Run a /run command with *orchestrator* standing in for the sandbox."""
     with patch(ORCHESTRATOR, return_value=orchestrator):
-        await IssueCommentHandler(
-            forge, AsyncMock(), settings, "forge-bot"
-        ).handle_run(_comment_event(payload), RUN)
+        await IssueCommentHandler(forge, AsyncMock(), settings, "forge-bot").handle_run(
+            _comment_event(payload), RUN
+        )
 
 
 def _mention_handler(settings: Settings, llm: AsyncMock) -> tuple[AsyncMock, IssueCommentHandler]:
@@ -184,8 +184,7 @@ async def test_mention_reply_rag_failure_is_a_warning_without_the_message(
 
     forge.post_comment.assert_awaited_once_with("owner", "repo", 5, ANSWER)
     assert (
-        "RAG retrieval failed for owner/repo#5, continuing without (RuntimeError)"
-        in bot_log.text
+        "RAG retrieval failed for owner/repo#5, continuing without (RuntimeError)" in bot_log.text
     )
     assert "RAGVALUE" not in bot_log.text
 
@@ -236,9 +235,7 @@ async def test_review_survives_a_diff_fetch_failure(
     forge.get_pull_diff.side_effect = RuntimeError("token DIFFVALUE rejected")
     llm = AsyncMock()
 
-    await PullRequestHandler(forge, llm, settings, "forge-bot").handle(
-        _pr_event(sample_pr_payload)
-    )
+    await PullRequestHandler(forge, llm, settings, "forge-bot").handle(_pr_event(sample_pr_payload))
 
     llm.chat.assert_not_awaited()  # nothing to review
     assert "Failed to fetch diff for owner/repo#1 (RuntimeError)" in bot_log.text
@@ -253,9 +250,7 @@ async def test_review_survives_a_files_fetch_failure(
     forge.get_pull_files.side_effect = RuntimeError("token FILESVALUE rejected")
     llm = AsyncMock()
 
-    await PullRequestHandler(forge, llm, settings, "forge-bot").handle(
-        _pr_event(sample_pr_payload)
-    )
+    await PullRequestHandler(forge, llm, settings, "forge-bot").handle(_pr_event(sample_pr_payload))
 
     llm.chat.assert_awaited_once()  # the review costs only its file summary
     assert "Failed to fetch files for owner/repo#1 (RuntimeError)" in bot_log.text
@@ -339,10 +334,7 @@ def test_images_file_parse_failure_names_the_type_not_the_position_text(
 
     ImageRegistry().load_override_file(str(images_file))
 
-    assert (
-        f"Failed to load sandbox images file {images_file} (JSONDecodeError)"
-        in bot_log.text
-    )
+    assert f"Failed to load sandbox images file {images_file} (JSONDecodeError)" in bot_log.text
     assert "Expecting value" not in bot_log.text
 
 
@@ -356,10 +348,7 @@ def test_images_file_read_failure_names_the_type_not_the_os_text(
     with patch.object(Path, "read_text", side_effect=refused):
         ImageRegistry().load_override_file(str(images_file))
 
-    assert (
-        f"Failed to load sandbox images file {images_file} (PermissionError)"
-        in bot_log.text
-    )
+    assert f"Failed to load sandbox images file {images_file} (PermissionError)" in bot_log.text
     assert "Permission denied" not in bot_log.text
 
 
@@ -369,9 +358,7 @@ async def test_image_pull_failure_is_a_warning_without_the_registry_response(
 ) -> None:
     """A pull error quotes the registry's response: keep the type and stack."""
     docker_client = MagicMock()
-    docker_client.images.pull.side_effect = RuntimeError(
-        "unauthorized: registry PULLVALUE refused"
-    )
+    docker_client.images.pull.side_effect = RuntimeError("unauthorized: registry PULLVALUE refused")
 
     await ImageRegistry().prepull(docker_client, "python")
 
@@ -408,56 +395,26 @@ async def test_container_removal_failure_is_a_warning_without_the_message(
 async def test_webhook_processing_failure_logs_the_type_not_the_message(
     settings: Settings, bot_log: Log
 ) -> None:
-    """An unhandled handler error never carries its text into the log."""
-    dispatch = AsyncMock(side_effect=RuntimeError("Authorization: DISPATCHVALUE"))
-
-    with patch("forge_bot.server.dispatch", dispatch):
-        await process_webhook(
-            "pull_request",
-            {"action": "opened", "repository": {"full_name": "owner/repo"}},
-            "forge-bot",
-            AsyncMock(),
-            AsyncMock(),
-            settings,
-        )
-
-    assert (
-        "Error processing event=pull_request action=opened "
-        "repo=owner/repo (RuntimeError)" in bot_log.text
-    )
-    assert "DISPATCHVALUE" not in bot_log.text
-
-
-@pytest.mark.asyncio
-async def test_image_prepull_failure_is_a_warning_and_startup_continues(
-    monkeypatch: pytest.MonkeyPatch, bot_log: Log
-) -> None:
-    """Pre-pulling is best effort: its failure is logged and the bot starts."""
-    monkeypatch.setenv("FORGE_INSTANCE_URL", "https://gitea.example.com")
-    monkeypatch.setenv("FORGE_API_TOKEN", "test-token")
-    monkeypatch.setenv("FORGE_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("LLM_API_KEY", "test-llm-key")
-    monkeypatch.setenv("SANDBOX_ENABLED", "true")
-    llm_type = MagicMock()
-    llm_type.return_value.close = AsyncMock()
+    """A durable handler error never carries its text into worker logs."""
+    runtime = WorkerRuntime(settings)
+    runtime._forge = AsyncMock()
+    runtime._llm = AsyncMock()
+    runtime._bot_username = "forge-bot"
+    runtime._initialized = True
+    dispatch = AsyncMock(side_effect=RuntimeError("Authorization: DISPATCH_MARKER"))
 
     with (
-        patch(
-            "forge_bot.server.ForgeClient.get_self",
-            AsyncMock(return_value=WebhookUser(id=1, login="forge-bot")),
-        ),
-        patch("forge_bot.server.ForgeClient.close", AsyncMock()),
-        patch("forge_bot.server.LLMClient", llm_type),
-        patch("docker.from_env", side_effect=RuntimeError("tls DOCKERVALUE rejected")),
+        patch("forge_bot.workflows.dispatch", dispatch),
+        pytest.raises(RuntimeError, match="^Webhook processing failed$"),
     ):
-        async with app.router.lifespan_context(app):
-            assert app.state.llm_client is llm_type.return_value
+        await runtime.dispatch(
+            "pull_request",
+            {"action": "opened", "repository": {"full_name": "owner/repo"}},
+            "delivery-1",
+        )
 
-    assert (
-        "Sandbox image pre-pull failed (sandbox will pull on demand) "
-        "(RuntimeError)" in bot_log.text
-    )
-    assert "DOCKERVALUE" not in bot_log.text
+    assert "Durable webhook processing failed for event=pull_request (RuntimeError)" in bot_log.text
+    assert "DISPATCH_MARKER" not in bot_log.text
 
 
 # --- Plugin loader ---
@@ -482,10 +439,7 @@ def test_plugin_loader_logs_its_own_message_and_never_the_plugins(
     with pytest.raises(PluginError, match=r"Could not load plugin 'example': RuntimeError"):
         registry.capabilities()
 
-    assert (
-        "Could not load plugins: Could not load plugin 'example': RuntimeError"
-        in bot_log.text
-    )
+    assert "Could not load plugins: Could not load plugin 'example': RuntimeError" in bot_log.text
     assert "PLUGINVALUE" not in bot_log.text
 
 
@@ -528,11 +482,7 @@ def _is_exception_text(node: ast.AST) -> bool:
     if isinstance(node, ast.Attribute):
         # exc.__traceback__ is a stack; exc.args and exc.strerror are its text.
         return node.attr not in _SAFE_PARTS and _is_exception_text(node.value)
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "type"
-    ):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "type":
         return False
     return any(_is_exception_text(child) for child in ast.iter_child_nodes(node))
 

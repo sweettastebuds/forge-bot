@@ -16,5 +16,9 @@ jinja2>=3.1.0
 # Comment parsing (bot commands are read from Markdown prose)
 markdown-it-py>=3.0,<5
 
+# Durable jobs, webhook deduplication, and diff state
+# DBOS uses Postgres; Redis is not required.
+dbos==3.9.0
+
 # Docker (sandbox)
 docker>=7.0.0

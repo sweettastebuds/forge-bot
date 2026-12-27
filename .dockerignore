@@ -7,6 +7,7 @@
 !forge_bot/**
 !prompts/
 !prompts/**
+!Dockerfile.codegraph
 
 # Bytecode is not source.
 **/__pycache__

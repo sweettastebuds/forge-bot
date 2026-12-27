@@ -139,6 +139,26 @@ async def test_get_pull_diff(settings: Settings, httpx_mock: HTTPXMock):
         await client.close()
 
 
+async def test_get_pull_compare_diff_encodes_refs_and_requests_raw_diff(
+    settings: Settings, httpx_mock: HTTPXMock
+):
+    httpx_mock.add_response(text="diff --git a/file.py b/file.py\n")
+
+    client = ForgeClient(settings)
+    try:
+        result = await client.get_pull_compare_diff(
+            "owner", "repo", "feature/old", "feature/new"
+        )
+        assert result.startswith("diff --git")
+        request = httpx_mock.get_request()
+        assert request is not None
+        assert request.url.raw_path == (
+            b"/api/v1/repos/owner/repo/compare/feature%2Fold...feature%2Fnew?output=diff"
+        )
+    finally:
+        await client.close()
+
+
 async def test_get_pull_files(settings: Settings, httpx_mock: HTTPXMock):
     httpx_mock.add_response(
         url="https://gitea.example.com/api/v1/repos/owner/repo/pulls/3/files",

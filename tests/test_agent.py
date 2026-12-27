@@ -233,6 +233,34 @@ async def test_usage_limits_apply_the_context_window_per_request() -> None:
     assert limits.tool_calls_limit == 20
 
 
+async def test_runtime_exposes_sandbox_query_as_a_per_run_tool() -> None:
+    requests = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name="sandbox_query",
+                        tool_call_id="sandbox-1",
+                        args={"search": "WorkerRuntime"},
+                    )
+                ]
+            )
+        return ModelResponse(parts=[TextPart("done")])
+
+    query = AsyncMock(return_value="indexed symbols")
+    runtime = AgentRuntime(_settings(), model=FunctionModel(respond))
+    try:
+        assert await runtime.run("System", "Review", sandbox_query=query) == "done"
+    finally:
+        await runtime.close()
+
+    query.assert_awaited_once_with("WorkerRuntime")
+
+
 async def test_runtime_close_before_run_is_noop() -> None:
     runtime = AgentRuntime(_settings(), model=TestModel(call_tools=[]))
 

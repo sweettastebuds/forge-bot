@@ -16,6 +16,8 @@ from forge_bot.models import (
     PullRequestEvent,
 )
 from forge_bot.sandbox.parser import has_command, parse_run_command
+from forge_bot.sandbox.workspace import WorkspaceFactory
+from forge_bot.services.diff_state import DiffStateStore
 
 if TYPE_CHECKING:
     from forge_bot.clients.forge import ForgeClient
@@ -48,6 +50,8 @@ async def dispatch(
     forge_client: ForgeClient | None = None,
     llm_client: LLMClient | None = None,
     settings: Settings | None = None,
+    diff_state_store: DiffStateStore | None = None,
+    workspace_factory: WorkspaceFactory | None = None,
 ) -> None:
     """Route a webhook event to its handler.
 
@@ -86,7 +90,14 @@ async def dispatch(
             event.repository.full_name,
         )
         if forge_client and llm_client and settings:
-            handler = PullRequestHandler(forge_client, llm_client, settings, bot_username)
+            handler = PullRequestHandler(
+                forge_client,
+                llm_client,
+                settings,
+                bot_username,
+                diff_state_store=diff_state_store,
+                workspace_factory=workspace_factory,
+            )
             await handler.handle(event)
         return
 
@@ -157,7 +168,12 @@ async def dispatch(
                     event.issue.number,
                 )
                 review_handler = PullRequestHandler(
-                    forge_client, llm_client, settings, bot_username,
+                    forge_client,
+                    llm_client,
+                    settings,
+                    bot_username,
+                    diff_state_store=diff_state_store,
+                    workspace_factory=workspace_factory,
                 )
                 await review_handler.handle_review(event)
             else:

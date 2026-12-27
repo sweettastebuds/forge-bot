@@ -1,0 +1,110 @@
+"""Durable webhook enqueueing backed by DBOS and Postgres.
+
+The web process only writes queue rows. Worker processes register the workflow
+and execute it, so a FastAPI restart cannot lose an accepted delivery.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any, Protocol
+
+from dbos import DBOSClient, EnqueueOptions
+from dbos._error import DBOSQueueDeduplicatedError, DBOSWorkflowIDInUseError
+
+from forge_bot.config import Settings
+
+WEBHOOK_QUEUE_NAME = "forge-webhooks"
+WEBHOOK_WORKFLOW_NAME = "forge_bot.process_webhook"
+
+
+class WebhookQueue(Protocol):
+    """The small queue interface used by the HTTP endpoint."""
+
+    async def enqueue(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        delivery_id: str,
+        body: bytes,
+    ) -> bool:
+        """Return True for a duplicate, False for a newly accepted delivery."""
+
+    def close(self) -> None:
+        """Release database resources."""
+
+
+def webhook_identity(
+    event_type: str,
+    body: bytes,
+    delivery_id: str,
+) -> tuple[str, str]:
+    """Derive safe, deterministic workflow and deduplication identifiers.
+
+    Hashing the workflow ID avoids route-unfriendly delivery characters while
+    retaining one stable identity for Gitea retries. A missing delivery header
+    falls back to the event and body hash rather than disabling deduplication.
+    """
+    delivery_key = delivery_id or hashlib.sha256(body).hexdigest()
+    deduplication_id = f"{event_type}:{delivery_key}"
+    workflow_id = "webhook-" + hashlib.sha256(deduplication_id.encode("utf-8")).hexdigest()
+    return workflow_id, deduplication_id
+
+
+class DBOSWebhookQueue:
+    """Enqueue webhook workflows without running workflow code in the web process."""
+
+    def __init__(self, settings: Settings) -> None:
+        # Lazy construction lets the web process start before the worker has
+        # created the system schema; an unavailable schema becomes a 503 retry.
+        self._client = DBOSClient(
+            system_database_url=settings.dbos_database_url,
+            application_name="forge-bot",
+            lazy=True,
+            # A webhook acknowledgement must not wait for database recovery:
+            # the endpoint translates this error into a prompt 503 for retry.
+            retry_connection_errors=False,
+        )
+        self._closed = False
+
+    async def enqueue(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        delivery_id: str,
+        body: bytes,
+    ) -> bool:
+        workflow_id, deduplication_id = webhook_identity(event_type, body, delivery_id)
+        options = EnqueueOptions(
+            workflow_name=WEBHOOK_WORKFLOW_NAME,
+            queue_name=WEBHOOK_QUEUE_NAME,
+            workflow_id=workflow_id,
+            workflow_id_reuse_policy="reject",
+            deduplication_id=deduplication_id,
+            duplication_policy="reject",
+        )
+        try:
+            await self._client.enqueue_async(
+                options,
+                event_type,
+                payload,
+                delivery_id or deduplication_id,
+            )
+        except (DBOSQueueDeduplicatedError, DBOSWorkflowIDInUseError):
+            # Both are duplicate delivery signals, not transient queue failures.
+            return True
+        return False
+
+    def close(self) -> None:
+        if not self._closed:
+            self._client.destroy()
+            self._closed = True
+
+
+__all__ = [
+    "DBOSWebhookQueue",
+    "WEBHOOK_QUEUE_NAME",
+    "WEBHOOK_WORKFLOW_NAME",
+    "WebhookQueue",
+    "webhook_identity",
+]

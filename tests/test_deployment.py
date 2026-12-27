@@ -145,6 +145,48 @@ def test_dind_certificate_sans_include_the_compose_service_name() -> None:
     assert f"DOCKER_TLS_SAN=DNS:{hostname}" in dind_environment
 
 
+def test_codegraph_image_is_loaded_into_dind_before_runtimes_start() -> None:
+    """The review image must exist on the daemon that creates the container."""
+    compose = _compose()
+    assert "codegraph-image" in compose["services"]
+    loader = compose["services"]["codegraph-image"]
+
+    assert loader["image"] == "docker:27-cli"
+    assert loader["depends_on"]["dind"]["condition"] == "service_healthy"
+    assert "./Dockerfile.codegraph:/src/Dockerfile.codegraph:ro" in loader["volumes"]
+    assert "dind-certs:/certs:ro" in loader["volumes"]
+    command = " ".join(loader["command"])
+    assert "build" in command
+    assert "Dockerfile.codegraph" in command
+    assert "SANDBOX_REVIEW_IMAGE" in command
+    assert "pull" in command
+    assert "SANDBOX_CHECKOUT_IMAGE" in command
+    assert ".:/src" not in loader["volumes"]
+
+    for service_name in ("forge-bot", "forge-bot-worker"):
+        depends_on = compose["services"][service_name]["depends_on"]
+        assert depends_on["codegraph-image"]["condition"] == (
+            "service_completed_successfully"
+        )
+
+
+def test_codegraph_dockerfile_pins_the_offline_cli() -> None:
+    """The review stage cannot install its CLI while it has no network."""
+    dockerfile = (ROOT / "Dockerfile.codegraph").read_text(encoding="utf-8")
+
+    assert "@colbymchenry/codegraph@1.6.0" in dockerfile
+    assert "COPY " not in dockerfile
+
+
+def test_operator_docs_explain_codegraph_image_distribution() -> None:
+    """The operator-facing docs must name the DinD loading requirement."""
+    for relative_path in ("README.md", "docs/tdd.md"):
+        text = (ROOT / relative_path).read_text(encoding="utf-8")
+        assert "codegraph-image" in text
+        assert "Dockerfile.codegraph" in text
+        assert ".env" in text
+
+
 def test_mcp_example_loads_and_the_filled_in_copy_is_ignored() -> None:
     """The operator copies the example; the copy can hold credentials."""
     servers = load_mcp_configs([], str(ROOT / "config" / "mcp.example.yaml"))
