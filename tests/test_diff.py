@@ -80,9 +80,7 @@ async def test_synchronized_without_checkpoint_uses_full_diff(
     store = AsyncMock()
     store.get.return_value = None
 
-    selection = await select_review_diff(
-        mock_forge, store, _event(sample_pr_payload)
-    )
+    selection = await select_review_diff(mock_forge, store, _event(sample_pr_payload))
 
     assert selection == DiffSelection(text="full diff")
     mock_forge.get_pull_diff.assert_awaited_once_with("owner", "repo", 1)
@@ -114,9 +112,7 @@ async def test_follow_up_uses_compare_from_previous_successful_head(
     store = AsyncMock()
     store.get.return_value = ReviewedRef(head_sha="old-head", base_sha="base-sha")
 
-    selection = await select_review_diff(
-        mock_forge, store, _event(sample_pr_payload)
-    )
+    selection = await select_review_diff(mock_forge, store, _event(sample_pr_payload))
 
     assert selection == DiffSelection(text="incremental diff", incremental=True)
     mock_forge.get_pull_compare_diff.assert_awaited_once_with(
@@ -134,9 +130,7 @@ async def test_empty_compare_falls_back_to_full_diff(
     store.get.return_value = ReviewedRef(head_sha="old-head", base_sha="base-sha")
     mock_forge.get_pull_compare_diff.return_value = compare_result
 
-    selection = await select_review_diff(
-        mock_forge, store, _event(sample_pr_payload)
-    )
+    selection = await select_review_diff(mock_forge, store, _event(sample_pr_payload))
 
     assert selection == DiffSelection(text="full diff")
     mock_forge.get_pull_diff.assert_awaited_once_with("owner", "repo", 1)
@@ -150,9 +144,7 @@ async def test_compare_failure_falls_back_to_full_diff(
     store.get.return_value = ReviewedRef(head_sha="old-head", base_sha="base-sha")
     mock_forge.get_pull_compare_diff.side_effect = RuntimeError("compare unavailable")
 
-    selection = await select_review_diff(
-        mock_forge, store, _event(sample_pr_payload)
-    )
+    selection = await select_review_diff(mock_forge, store, _event(sample_pr_payload))
 
     assert selection == DiffSelection(text="full diff")
     mock_forge.get_pull_diff.assert_awaited_once_with("owner", "repo", 1)
@@ -165,9 +157,7 @@ async def test_checkpoint_read_failure_falls_back_to_full_diff(
     store = AsyncMock()
     store.get.side_effect = RuntimeError("state unavailable")
 
-    selection = await select_review_diff(
-        mock_forge, store, _event(sample_pr_payload)
-    )
+    selection = await select_review_diff(mock_forge, store, _event(sample_pr_payload))
 
     assert selection == DiffSelection(text="full diff")
     mock_forge.get_pull_compare_diff.assert_not_awaited()

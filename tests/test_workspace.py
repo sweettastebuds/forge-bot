@@ -134,9 +134,7 @@ class _Client:
         self.fail_init = False
         self.archive_visible = True
         # These are small test doubles for Docker's collection attributes.
-        self.images: Any = SimpleNamespace(
-            get=lambda image: object(), pull=lambda image: object()
-        )
+        self.images: Any = SimpleNamespace(get=lambda image: object(), pull=lambda image: object())
         self.volumes: Any = SimpleNamespace(create=self._create_volume)
         self.containers: Any = SimpleNamespace(create=self._create_container)
 
@@ -210,7 +208,11 @@ async def test_workspace_isolates_checkout_and_bounds_queries(
     )
     assert remove_checkout < create_review
     assert [
-        "rm", "-f", "/tmp/forge-token", "/tmp/forge-username", "/tmp/forge-askpass"
+        "rm",
+        "-f",
+        "/tmp/forge-token",
+        "/tmp/forge-username",
+        "/tmp/forge-askpass",
     ] in checkout.commands
 
     result = await workspace.query("WorkerRuntime")
@@ -242,7 +244,11 @@ async def test_workspace_cleanup_runs_after_checkout_failure(
 
     checkout = client.created_containers[0]
     assert [
-        "rm", "-f", "/tmp/forge-token", "/tmp/forge-username", "/tmp/forge-askpass"
+        "rm",
+        "-f",
+        "/tmp/forge-token",
+        "/tmp/forge-username",
+        "/tmp/forge-askpass",
     ] in checkout.commands
     assert checkout.removed
     assert client.volume is not None and client.volume.removed
@@ -282,9 +288,7 @@ async def test_archive_upload_is_verified_and_falls_back_to_stdin(
         writes.append((path, content, mode))
         client.archive_visible = True
 
-    monkeypatch.setattr(
-        workspace_module, "_write_file_via_stdin", fake_write, raising=False
-    )
+    monkeypatch.setattr(workspace_module, "_write_file_via_stdin", fake_write, raising=False)
     workspace = _workspace(settings, spec, client)
     try:
         await workspace.start(token=TOKEN, username="forge-bot")
@@ -354,9 +358,7 @@ def test_stdin_write_accepts_docker_socket_shapes(nested_socket: bool) -> None:
     raw_socket = FakeSocket()
     stream: Any = FakeStream(raw_socket) if nested_socket else raw_socket
     api = FakeAPI(stream)
-    container = SimpleNamespace(
-        id="container-id", client=SimpleNamespace(api=api)
-    )
+    container = SimpleNamespace(id="container-id", client=SimpleNamespace(api=api))
     workspace_module._write_file_via_stdin(
         container, "/tmp/forge-token", b"dummy-not-a-secret\n", 0o600
     )

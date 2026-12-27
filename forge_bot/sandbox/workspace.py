@@ -82,8 +82,10 @@ def validated_clone_url(instance_url: str, repository: Repository) -> str:
     """
     full_name = repository.full_name.strip("/")
     name_parts = full_name.split("/")
-    if len(name_parts) != 2 or not all(name_parts) or any(
-        part in {".", ".."} for part in name_parts
+    if (
+        len(name_parts) != 2
+        or not all(name_parts)
+        or any(part in {".", ".."} for part in name_parts)
     ):
         raise WorkspaceError("repository metadata has an invalid full name")
 
@@ -159,9 +161,7 @@ def _write_file_via_stdin(container: Any, path: str, content: bytes, mode: int) 
         f"umask 077; cat > {path}; chmod {mode:o} {path}",
     ]
     api = container.client.api
-    exec_id = api.exec_create(
-        container.id, command, stdin=True, stdout=False, stderr=False
-    )["Id"]
+    exec_id = api.exec_create(container.id, command, stdin=True, stdout=False, stderr=False)["Id"]
     stream = api.exec_start(exec_id, socket=True)
     raw_socket = getattr(stream, "_sock", None)
     if raw_socket is None and hasattr(stream, "sendall"):
@@ -251,9 +251,7 @@ class RepositoryWorkspace:
     async def _call(
         self, function: Callable[..., Any], *args: Any, timeout: float, **kwargs: Any
     ) -> Any:
-        return await asyncio.wait_for(
-            asyncio.to_thread(function, *args, **kwargs), timeout=timeout
-        )
+        return await asyncio.wait_for(asyncio.to_thread(function, *args, **kwargs), timeout=timeout)
 
     async def _ensure_image(self, image: str) -> None:
         try:
@@ -303,12 +301,8 @@ class RepositoryWorkspace:
             await asyncio.sleep(0.1)
         raise WorkspaceError("sandbox container did not start")
 
-    async def _exec(
-        self, container: Any, command: list[str], timeout: float
-    ) -> Any:
-        return await self._call(
-            container.exec_run, command, demux=True, timeout=timeout
-        )
+    async def _exec(self, container: Any, command: list[str], timeout: float) -> Any:
+        return await self._call(container.exec_run, command, demux=True, timeout=timeout)
 
     async def _exec_checked(
         self,
@@ -330,17 +324,14 @@ class RepositoryWorkspace:
         archive = _credential_archive(token, username)
         uploaded = False
         try:
-            uploaded = await self._call(
-                self._checkout.put_archive, "/tmp", archive, timeout=30
-            )
+            uploaded = await self._call(self._checkout.put_archive, "/tmp", archive, timeout=30)
         except Exception:
             uploaded = False
 
         check_command = [
             "/bin/sh",
             "-c",
-            "test -f /tmp/forge-token && test -f /tmp/forge-username && "
-            "test -x /tmp/forge-askpass",
+            "test -f /tmp/forge-token && test -f /tmp/forge-username && test -x /tmp/forge-askpass",
         ]
         if uploaded:
             try:
@@ -547,17 +538,13 @@ class WorkspaceFactory:
         self._settings = settings
         self._client_factory = client_factory or docker.from_env
 
-    async def create(
-        self, spec: CheckoutSpec, *, token: str, username: str
-    ) -> RepositoryWorkspace:
+    async def create(self, spec: CheckoutSpec, *, token: str, username: str) -> RepositoryWorkspace:
         try:
             client = await asyncio.to_thread(self._client_factory)
         except Exception:
             raise WorkspaceError("Docker client could not be created") from None
         try:
-            workspace = RepositoryWorkspace(
-                self._settings, client, spec, owns_client=True
-            )
+            workspace = RepositoryWorkspace(self._settings, client, spec, owns_client=True)
         except Exception:
             try:
                 await asyncio.to_thread(client.close)
