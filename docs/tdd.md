@@ -19,7 +19,7 @@ The service runs as a Docker container with Docker-in-Docker (DinD) capabilities
 - **Gitea + Forgejo compatibility:** Single codebase supporting both platforms (shared API surface, normalized header handling)
 - **Isolation:** Docker-in-Docker for sandboxed code execution per review/comment — no shared state, no host contamination
 - **Optional intelligence layer:** RAG context pipeline that can be enabled/disabled without affecting core functionality
-- **Operational simplicity:** Single Docker image, environment variable configuration, no external database required for MVP
+- **Operational simplicity:** One Docker image for web + worker, environment variable configuration, one Postgres container backing the durable queue
 
 ### 1.2 MVP Scope
 
@@ -59,13 +59,13 @@ The first release targets the following user stories:
                                            │ HTTPS + HMAC-SHA256
                                            ▼
 ┌──────────────────────────────────────────────────────────┐
-│                forge-bot Docker Container                │
+│                forge-bot web + worker                  │
 │                                                          │
 │  ┌────────────────────────────────────────────────────┐  │
 │  │              FastAPI Webhook Server                │  │
 │  │                                                    │  │
 │  │  ┌──────────────┐  ┌───────────────────────────┐   │  │
-│  │  │ HMAC Verify  │→ │ Event Router              │   │  │
+│  │  │ HMAC Verify  │→ │ DBOS Enqueue              │   │  │
 │  │  │              │  │                           │   │  │
 │  │  │ Return 200   │  │  pull_request → PR Handler│   │  │
 │  │  │ immediately  │  │  issue_comment → Comment  │   │  │
@@ -74,8 +74,8 @@ The first release targets the following user stories:
 │  └────────────────────────────────┼───────────────────┘  │
 │                                   ▼                      │
 │  ┌────────────────────────────────────────────────────┐  │
-│  │           Background Task Processor                │  │
-│  │           (asyncio task queue)                     │  │
+│  │           DBOS Queue (Postgres) + Worker           │  │
+│  │             (durable webhook pipeline)              │  │
 │  │                                                    │  │
 │  │  ┌──────────────┐ ┌──────────┐ ┌────────────────┐  │  │
 │  │  │ Gitea/Forgejo│ │  LLM     │ │ Sandbox        │  │  │
@@ -116,9 +116,9 @@ The first release targets the following user stories:
 
 | Component | Responsibility | Technology |
 |-----------|---------------|------------|
-| **Webhook Server** | Receive events, verify HMAC, route to handlers | FastAPI + Uvicorn |
+| **Webhook Server** | Receive events, verify HMAC, enqueue to the durable queue | FastAPI + Uvicorn |
 | **Event Router** | Parse event type + action, filter relevant events, dispatch | Python (pure logic) |
-| **Background Processor** | Async task execution, deduplication, concurrency control | `asyncio` task queue (MVP), ARQ/Redis (future) |
+| **Queue + Worker** | Durable event storage, dedup, retries, handler execution | DBOS (Postgres) |
 | **Gitea/Forgejo Client** | All REST API interactions (read issues/PRs/diffs, post comments) | `httpx.AsyncClient` |
 | **LLM Client** | Chat completions against any OpenAI-compatible endpoint | `openai.AsyncOpenAI` |
 | **Sandbox Orchestrator** | Create/destroy ephemeral Docker containers for code execution | `docker` SDK (Python) |
@@ -141,16 +141,20 @@ The webhook server is a minimal FastAPI application with a single endpoint that 
 2. Extract signature from `X-Forgejo-Signature` or `X-Gitea-Signature` header
 3. Compute HMAC-SHA256 over raw body using configured secret
 4. Compare digests using `hmac.compare_digest()` (constant-time)
-5. Return `HTTP 200` immediately
-6. Parse JSON body and dispatch to event router as a background task
+5. Enqueue the delivery on the DBOS queue (`X-*-Delivery` id as the dedup key)
+6. Return `HTTP 200` once durably queued (`503` if the queue is unavailable, so Gitea retries)
 
 **Why return 200 before processing:** Gitea's default `DELIVER_TIMEOUT` is 5 seconds. LLM calls take 10–120+ seconds. If the webhook endpoint doesn't respond quickly, Gitea marks the delivery as failed and may retry, causing duplicate processing.
 
-**Deduplication:** Track the `X-Gitea-Delivery` / `X-Forgejo-Delivery` UUID in an in-memory LRU dict (`OrderedDict`, max 10,000 entries). Reject duplicates before dispatching.
+**Deduplication:** The `X-Gitea-Delivery` / `X-Forgejo-Delivery` UUID (falling back to a body hash) is the queue's deduplication id in Postgres, so redeliveries are rejected durably rather than by an in-process cache.
 
 ```
 forge_bot/
-├── server.py           # FastAPI app, webhook endpoint, HMAC verification
+├── server.py           # FastAPI web app: HMAC verification, DBOS enqueue
+├── jobs.py             # DBOS queue client + webhook identity (workflow/dedup ids)
+├── workflows.py        # DBOS workflow registration + dispatch_webhook
+├── worker.py           # Worker process entry point (python -m forge_bot.worker)
+├── durable.py          # Durable step wrappers: LLM chat, comment, checkpoint
 ├── router.py           # Event type + action routing logic
 ├── handlers/
 │   ├── pull_request.py # PR opened/synchronized handler
@@ -249,7 +253,7 @@ class ForgeClient:
 
 ### 3.4 LLM Client
 
-Wraps the OpenAI Python SDK's `AsyncOpenAI` client, configured via environment variables. Initialized once at startup and shared across all background tasks.
+Wraps the OpenAI Python SDK's `AsyncOpenAI` client, configured via environment variables. Initialized once at startup and shared across all durable workflow executions.
 
 **Configuration:**
 
@@ -609,8 +613,8 @@ The embedding client shares the same OpenAI-compatible pattern as the LLM client
 │  │       forge-bot             │  │    docker-dind          │ │
 │  │                             │  │                         │ │
 │  │  Python 3.12                │  │  docker:27-dind         │ │
-│  │  FastAPI + Uvicorn          │  │                         │ │
-│  │                             │  │  Provides Docker daemon │ │
+│  │  web: FastAPI + Uvicorn    │  │                         │ │
+│  │  worker: forge_bot.worker  │  │  Provides Docker daemon │ │
 │  │  Connects to DinD daemon    │──│  for sandbox containers │ │
 │  │  via DOCKER_HOST=           │  │                         │ │
 │  │  tcp://dind:2376            │  │  TLS certs shared via   │ │
@@ -622,6 +626,7 @@ The embedding client shares the same OpenAI-compatible pattern as the LLM client
 │    forge-data    → /data          (ChromaDB, state)           │
 │    dind-certs    → /certs         (TLS certs for DinD)        │
 │    dind-storage  → /var/lib/docker (DinD image/container store│
+│    postgres-data → /var/lib/postgresql/data (DBOS state)      │
 │                                                               │
 │  ┌─────────────────────────────┐  (optional)                 │
 │  │       ollama                │                              │
@@ -635,38 +640,59 @@ The embedding client shares the same OpenAI-compatible pattern as the LLM client
 ### 4.2 docker-compose.yml
 
 ```yaml
+# Abridged — docker-compose.yml is the source of truth. A shared
+# x-forge-bot-environment anchor carries FORGE_*, LLM_* (incl.
+# LLM_CONTEXT_WINDOW), DBOS_DATABASE_URL / DBOS_* concurrency, SANDBOX_*
+# (incl. workspace images/prefix/timeouts), RAG_*, and DOCKER_HOST=tcp://dind:2376.
 services:
-  forge-bot:
+  forge-bot:                 # web: HMAC verify → durable enqueue → 200/503
     build: .
     container_name: forge-bot
     restart: unless-stopped
     ports:
       - "${WEBHOOK_PORT:-8080}:8080"
-    environment:
-      # Gitea/Forgejo connection
-      - FORGE_INSTANCE_URL=${FORGE_INSTANCE_URL}
-      - FORGE_API_TOKEN=${FORGE_API_TOKEN}
-      - FORGE_WEBHOOK_SECRET=${FORGE_WEBHOOK_SECRET}
-      # LLM connection
-      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
-      - LLM_API_KEY=${LLM_API_KEY}
-      - LLM_MODEL=${LLM_MODEL:-gpt-4o}
-      # Docker-in-Docker
-      - DOCKER_HOST=tcp://dind:2376
-      - DOCKER_TLS_VERIFY=1
-      - DOCKER_CERT_PATH=/certs/client
-      # RAG (optional)
-      - RAG_ENABLED=${RAG_ENABLED:-false}
-      # Sandbox
-      - SANDBOX_PREPULL_IMAGES=${SANDBOX_PREPULL_IMAGES:-python,node}
+    environment: *forge-bot-environment
     volumes:
       - forge-data:/data
       - dind-certs:/certs:ro
-      # Optional: custom sandbox image registry
-      # - ./sandbox-images.json:/app/config/sandbox-images.json:ro
+      - ./skills:/app/skills:ro
+      - ./config:/app/config:ro
     depends_on:
+      postgres:
+        condition: service_healthy
       dind:
         condition: service_healthy
+      codegraph-image:
+        condition: service_completed_successfully
+
+  forge-bot-worker:          # worker: dequeues DBOS workflows, runs handlers
+    build: .
+    container_name: forge-bot-worker
+    restart: unless-stopped
+    command: ["python", "-m", "forge_bot.worker"]
+    environment: *forge-bot-environment
+    volumes:
+      - forge-data:/data
+      - dind-certs:/certs:ro
+      - ./skills:/app/skills:ro
+      - ./config:/app/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dind:
+        condition: service_healthy
+      codegraph-image:
+        condition: service_completed_successfully
+
+  postgres:                  # DBOS system DB: queue, dedup, diff checkpoints
+    image: postgres:16-alpine
+    container_name: forge-bot-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=forge_bot
+      - POSTGRES_HOST_AUTH_METHOD=***
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
 
   dind:
     image: docker:27-dind
@@ -701,6 +727,7 @@ volumes:
   forge-data:
   dind-certs:
   dind-storage:
+  postgres-data:
   ollama-models:
 ```
 
@@ -757,7 +784,11 @@ forge-bot/
 │
 ├── forge_bot/
 │   ├── __init__.py
-│   ├── server.py               # FastAPI app, webhook endpoint
+│   ├── server.py               # FastAPI web app: HMAC verify → DBOS enqueue
+│   ├── jobs.py                 # DBOS queue client + webhook identity
+│   ├── workflows.py            # DBOS workflow registration + dispatch
+│   ├── worker.py               # Worker entry point (python -m forge_bot.worker)
+│   ├── durable.py              # Durable step wrappers (LLM, comment, checkpoint)
 │   ├── config.py               # Pydantic Settings (all env vars)
 │   ├── router.py               # Event type → handler dispatch
 │   ├── models.py               # Pydantic models for webhook payloads
@@ -771,14 +802,19 @@ forge-bot/
 │   │
 │   ├── clients/
 │   │   ├── __init__.py
-│   │   ├── forge.py            # Gitea/Forgejo API client
-│   │   └── llm.py              # OpenAI-compatible LLM client
+│   │   ├── forge.py            # Gitea/Forgejo API client (comments = step)
+│   │   └── llm.py              # OpenAI-compatible LLM client (chat = step)
+│   │
+│   ├── services/
+│   │   ├── diff.py             # Incremental diff selection
+│   │   └── diff_state.py       # Per-PR diff checkpoints (DBOS object)
 │   │
 │   ├── sandbox/
 │   │   ├── __init__.py
 │   │   ├── orchestrator.py     # Container lifecycle management
 │   │   ├── images.py           # Sandbox image registry
-│   │   └── parser.py           # Parse /run commands from comments
+│   │   ├── parser.py           # Parse /run commands from comments
+│   │   └── workspace.py        # Per-PR checkout + review workspaces
 │   │
 │   ├── rag/                    # Optional — entire directory ignored if RAG_ENABLED=false
 │   │   ├── __init__.py
@@ -791,7 +827,6 @@ forge-bot/
 │   │
 │   └── utils/
 │       ├── __init__.py
-│       ├── dedup.py            # Delivery ID deduplication (LRU)
 │       ├── diff.py             # Unified diff parser
 │       └── formatting.py       # Markdown formatting helpers
 │
@@ -867,9 +902,9 @@ Gitea fires pull_request webhook (action: "opened")
 ┌─ Webhook Server ────────────────────────────────┐
 │  1. Read raw body                                │
 │  2. Verify HMAC-SHA256 signature                 │
-│  3. Parse X-Gitea-Delivery for dedup check       │
-│  4. Return HTTP 200                              │
-│  5. Dispatch to background task                  │
+│  3. Enqueue on the DBOS queue (dedup id)         │
+│  4. Return HTTP 200 once queued (503 on outage)  │
+│  5. Worker dequeues, dispatches event router     │
 └──────────────────────────┬───────────────────────┘
                            ▼
 ┌─ Event Router ──────────────────────────────────┐
@@ -1159,7 +1194,7 @@ pytest-httpx>=0.34.0
 | Gitea or Forgejo instance | Yes | Source of webhooks, target for API calls |
 | OpenAI-compatible LLM endpoint | Yes | AI inference (OpenAI, Ollama, vLLM, etc.) |
 | Docker daemon (DinD) | Yes (for sandbox) | Ephemeral code execution containers |
-| Redis | No (future) | Task queue backend for production scale |
+| Postgres | Yes | DBOS queue, webhook dedup, and diff checkpoints |
 
 ---
 
@@ -1193,7 +1228,7 @@ See [docs/v2-roadmap.md](v2-roadmap.md) for the full design.
 
 | Phase | Feature | Description |
 |-------|---------|-------------|
-| **v2.1** | Redis task queue | Replace in-memory asyncio queue with ARQ + Redis for persistence and crash recovery |
+| **v2.1** | Durable task queue | ~~Redis~~ shipped as DBOS + Postgres on `feature/v3-architecture`: queue, dedup, and crash recovery |
 | **v2.1** | Multi-repo webhook registration | API endpoint to register/unregister the bot on repos programmatically |
 | **v2.2** | PR approval workflows | Bot can approve PRs based on configurable criteria (all checks pass, review score threshold) |
 | **v2.2** | Conversation memory | Maintain context across multiple comments in the same issue/PR thread |

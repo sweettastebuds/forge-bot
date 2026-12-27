@@ -20,7 +20,8 @@ Then add a webhook on your Gitea/Forgejo repo:
 1. Bot runs as a regular Gitea/Forgejo user account with an API token
 2. Receives `pull_request` and `issue_comment` webhooks
 3. Returns HTTP 200 immediately (Gitea has a 5s delivery timeout)
-4. Processes events in background: fetches diffs/context, calls LLM, posts comments
+4. Enqueues the delivery on a durable DBOS/Postgres queue; a separate worker
+   process routes it: fetches diffs/context, calls LLM, posts comments
 5. Optionally runs code in ephemeral Docker containers via DinD
 
 ### Per-PR CodeGraph workspaces
@@ -53,8 +54,8 @@ lifecycle and deployment details.
 ## Architecture
 
 ```
-Gitea/Forgejo → webhook → FastAPI (HMAC verify, return 200)
-                              ↓ background task
+Gitea/Forgejo → webhook → FastAPI (HMAC verify, DBOS enqueue, return 200)
+                              ↓ durable Postgres queue → worker process
                          Event Router → Handler
                               ↓
                     ┌─────────┼──────────┐
