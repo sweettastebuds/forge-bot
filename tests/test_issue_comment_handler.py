@@ -30,7 +30,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("FORGE_API_TOKEN", "test-token")
     monkeypatch.setenv("FORGE_WEBHOOK_SECRET", "test-secret")
     monkeypatch.setenv("LLM_API_KEY", "test-llm-key")
-    return Settings()
+    return Settings(_env_file=None)
 
 
 @pytest.fixture

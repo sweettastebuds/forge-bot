@@ -44,7 +44,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch):
     ):
         monkeypatch.delenv(var, raising=False)
 
-    s = Settings()
+    s = Settings(_env_file=None)
     assert s.llm_base_url == "https://api.openai.com/v1"
     assert s.llm_model == "gpt-4o"
     assert s.llm_temperature == 0.2
