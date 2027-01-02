@@ -2,11 +2,12 @@
 
 ## Project
 
-forge-bot: Python webhook service for Gitea/Forgejo AI bot. FastAPI receives webhooks, routes to handlers, calls OpenAI-compatible LLM, posts results back via REST API. Docker-in-Docker for sandboxed code execution.
+forge-bot: Python webhook service for Gitea/Forgejo AI bot. FastAPI verifies webhooks and enqueues them to DBOS/Postgres; a worker routes them to handlers, calls an OpenAI-compatible LLM, and posts results back via REST API. Docker-in-Docker for sandboxed code execution.
 
 ## Stack
 
 - Python 3.12, FastAPI, Uvicorn, httpx, pydantic-settings
+- DBOS 3.9.0 + Postgres for durable jobs, webhook deduplication, and diff state
 - openai SDK (AsyncOpenAI) for any OpenAI-compatible endpoint
 - docker SDK for DinD sandbox orchestration
 - Jinja2 for prompt templates
@@ -16,18 +17,22 @@ forge-bot: Python webhook service for Gitea/Forgejo AI bot. FastAPI receives web
 ## Architecture
 
 ```
-Webhook POST → HMAC verify → return 200 → background task
-  → Event Router (pull_request|issue_comment|issues)
+Web POST → HMAC verify → DBOS enqueue (Postgres) → return 200
+  → Worker process: Event Router (pull_request|issue_comment|issues)
     → Handler (fetch context via Forge API → build prompt → call LLM → post comment)
 ```
 
-Key constraint: Gitea webhook timeout is 5s. Must return 200 before processing.
+Key constraint: Gitea webhook timeout is 5s. The durable queue write is the acknowledgement boundary: an accepted enqueue survives web restarts (200), a queue or recovery failure returns 503 so Gitea retries, and a duplicate delivery never starts another workflow. Jobs, dedup, and diff checkpoints live in Postgres via DBOS — there is no in-memory task queue.
 
 ## Module Map
 
 ```
 forge_bot/
-  server.py       — FastAPI app, single POST /webhook endpoint, HMAC-SHA256 verification
+  server.py       — FastAPI web app: HMAC-SHA256 verification + DBOS enqueue
+  durable.py      — DBOS step wrappers for LLM chat, comment posting, and diff checkpoints
+  jobs.py         — DBOS webhook queue client and stable workflow/dedup identities
+  workflows.py    — DBOS workflow registration and worker runtime setup
+  worker.py       — Worker process entry point (python -m forge_bot.worker)
   config.py       — pydantic-settings, all env vars, validated at startup
   router.py       — event type + action → handler dispatch, self-loop guard, @mention detection
   models.py       — Pydantic models: PullRequestEvent, IssueCommentEvent, WebhookUser, etc.
@@ -53,10 +58,14 @@ forge_bot/
                     Auth: Authorization: token {FORGE_API_TOKEN}
                     PRs and issues share index namespace for comments
     llm.py        — AsyncOpenAI wrapper, asyncio.Semaphore for concurrency control
+  services/
+    diff.py       — Incremental diff selection
+    diff_state.py — Per-PR diff checkpoints (DBOS object)
   sandbox/
     orchestrator.py — Create/destroy ephemeral containers via DinD, resource limits
     images.py       — Image registry, pre-pull logic, sandbox-images.json loading
     parser.py       — Parse Markdown-aware /run commands and adjacent code blocks
+    workspace.py    — Per-PR authenticated checkout + review workspaces
   rag/              — Optional (RAG_ENABLED=false by default)
     chunker.py    — AST-aware chunking (tree-sitter for Python/JS) with
                     sliding-window fallback for other languages
@@ -67,9 +76,7 @@ forge_bot/
     pipeline.py   — Orchestrates lazy-initialized RAG workflow
     retriever.py  — High-level query interface with context truncation
   utils/
-    dedup.py      — LRU OrderedDict (max 10k) tracking X-Gitea-Delivery UUIDs
-    diff.py       — Unified diff parser
-    formatting.py — Markdown formatting helpers
+    logsafe.py    — Credential-safe failure logging and redaction helpers
 ```
 
 ## Gitea/Forgejo API Patterns
@@ -113,8 +120,11 @@ forge_bot/
 ## Commands
 
 ```bash
-# Run
+# Run web
 uvicorn forge_bot.server:app --host 0.0.0.0 --port 8080
+
+# Run worker
+python -m forge_bot.worker
 
 # Test
 pytest
@@ -127,7 +137,7 @@ ruff format forge_bot/
 
 # Docker
 docker compose up -d
-docker compose logs -f forge-bot
+docker compose logs -f forge-bot forge-bot-worker
 ```
 
 ## Env Vars (Required)
@@ -139,6 +149,8 @@ FORGE_INSTANCE_URL, FORGE_API_TOKEN, FORGE_WEBHOOK_SECRET, LLM_API_KEY
 LLM_BASE_URL (default: <https://api.openai.com/v1>), LLM_MODEL (gpt-4o),
 LLM_TEMPERATURE (0.2), LLM_MAX_TOKENS (4096), LLM_TIMEOUT (120),
 LLM_MAX_CONCURRENT (3), LLM_CONTEXT_WINDOW (8192 — match your model),
+DBOS_DATABASE_URL (Postgres URL for jobs, dedup, and diff state),
+DBOS_QUEUE_CONCURRENCY (4), DBOS_WORKER_CONCURRENCY (2),
 SANDBOX_ENABLED (true), SANDBOX_TIMEOUT (60),
 SANDBOX_PREPULL_IMAGES (python,node), RAG_ENABLED (false), LOG_LEVEL (INFO)
 

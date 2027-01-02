@@ -148,6 +148,8 @@ The webhook server is a minimal FastAPI application with a single endpoint that 
 
 **Deduplication:** The `X-Gitea-Delivery` / `X-Forgejo-Delivery` UUID (falling back to a body hash) is the queue's deduplication id in Postgres, so redeliveries are rejected durably rather than by an in-process cache.
 
+If the existing workflow is terminal or its status cannot be determined, the web endpoint returns `503` for retry/manual recovery. Automatic rewind is not enabled.
+
 ```
 forge_bot/
 ├── server.py           # FastAPI web app: HMAC verification, DBOS enqueue
@@ -1127,7 +1129,7 @@ The parser extracts: command=`run`, language=`python`, code block content, and t
 | Failure Mode | Handling Strategy |
 |-------------|-------------------|
 | HMAC verification fails | Return 403, log warning, do not process |
-| Duplicate delivery UUID | Return 200, skip processing |
+| Duplicate delivery UUID | Return 200 for successful or active workflows; return 503 for terminal failures or status-lookup errors (no automatic rewind) |
 | Gitea API returns 4xx/5xx | Retry with exponential backoff (3 attempts, 2/4/8s delays) |
 | LLM endpoint timeout | Post a comment: "⚠️ I'm having trouble reaching my AI backend. I'll retry shortly." Retry once. |
 | LLM returns empty/malformed response | Post a comment acknowledging the issue, log for debugging |
