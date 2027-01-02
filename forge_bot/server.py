@@ -6,6 +6,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
+from dbos._error import DBOSBaseException
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from forge_bot.config import Settings
@@ -128,7 +129,9 @@ async def webhook(request: Request) -> Response:
 
     try:
         duplicate = await queue.enqueue(event_type, payload, delivery_id, body)
-    except Exception:
+    # DBOSBaseException inherits BaseException, so include it explicitly to
+    # preserve the endpoint's 503 boundary for database recovery failures.
+    except (Exception, DBOSBaseException):
         log_exception(
             logger,
             "Durable webhook enqueue failed for event=%s",

@@ -8,6 +8,7 @@ import traceback
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from dbos._error import DBOSBaseException
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -126,6 +127,24 @@ async def test_queue_failure_returns_503_for_gitea_retry(
     headers = _webhook_headers(body, delivery="retry-uuid")
 
     resp = await client.post("/webhook", content=body, headers=headers)
+
+    assert resp.status_code == 503
+    assert resp.text == "Queue unavailable"
+
+
+async def test_dbos_base_exception_returns_503_for_gitea_retry(
+    client: AsyncClient,
+    _fake_webhook_queue: _FakeWebhookQueue,
+    sample_pr_payload: dict,
+):
+    _fake_webhook_queue.enqueue = AsyncMock(side_effect=DBOSBaseException("database unavailable"))
+    body = json.dumps(sample_pr_payload).encode()
+    headers = _webhook_headers(body, delivery="retry-base-exception-uuid")
+
+    try:
+        resp = await client.post("/webhook", content=body, headers=headers)
+    except DBOSBaseException as exc:
+        pytest.fail(f"DBOSBaseException escaped the webhook boundary: {exc}")
 
     assert resp.status_code == 503
     assert resp.text == "Queue unavailable"

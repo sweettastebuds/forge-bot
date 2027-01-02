@@ -7,15 +7,42 @@ and execute it, so a FastAPI restart cannot lose an accepted delivery.
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Protocol
+import logging
+from typing import Any, NoReturn, Protocol
 
-from dbos import DBOSClient, EnqueueOptions
-from dbos._error import DBOSQueueDeduplicatedError, DBOSWorkflowIDInUseError
+from dbos import DBOSClient, EnqueueOptions, WorkflowStatusString
+from dbos._error import (
+    DBOSBaseException,
+    DBOSQueueDeduplicatedError,
+    DBOSWorkflowIDInUseError,
+)
 
 from forge_bot.config import Settings
 
 WEBHOOK_QUEUE_NAME = "forge-webhooks"
 WEBHOOK_WORKFLOW_NAME = "forge_bot.process_webhook"
+
+# A successful or already-active workflow owns the delivery; terminal failures
+# must not be acknowledged as though the webhook had been handled successfully.
+_ACKNOWLEDGED_DUPLICATE_STATUSES = {
+    WorkflowStatusString.SUCCESS.value,
+    WorkflowStatusString.ENQUEUED.value,
+    WorkflowStatusString.PENDING.value,
+    WorkflowStatusString.DELAYED.value,
+    WorkflowStatusString.SUSPENDED.value,
+}
+
+logger = logging.getLogger("forge_bot")
+
+
+def _recovery_required(workflow_id: str, status: str | None = None) -> NoReturn:
+    """Fail closed without exposing DBOS exception text or workflow inputs."""
+    logger.warning(
+        "Duplicate webhook requires recovery: workflow_id=%s status=%s",
+        workflow_id,
+        status or "unknown",
+    )
+    raise RuntimeError("Webhook delivery requires recovery") from None
 
 
 class WebhookQueue(Protocol):
@@ -67,6 +94,11 @@ class DBOSWebhookQueue:
         )
         self._closed = False
 
+    async def _existing_workflow_status(self, workflow_id: str) -> str:
+        handle = await self._client.retrieve_workflow_async(workflow_id)
+        status = await handle.get_status()
+        return status.status
+
     async def enqueue(
         self,
         event_type: str,
@@ -90,9 +122,17 @@ class DBOSWebhookQueue:
                 payload,
                 delivery_id or deduplication_id,
             )
-        except (DBOSQueueDeduplicatedError, DBOSWorkflowIDInUseError):
-            # Both are duplicate delivery signals, not transient queue failures.
-            return True
+        except (DBOSQueueDeduplicatedError, DBOSWorkflowIDInUseError) as exc:
+            try:
+                status = await self._existing_workflow_status(exc.workflow_id)
+            except (Exception, DBOSBaseException):
+                # DBOSBaseException inherits BaseException. Convert lookup
+                # failures to a credential-free recovery error so the web
+                # endpoint still returns 503 instead of losing the delivery.
+                _recovery_required(exc.workflow_id)
+            if status in _ACKNOWLEDGED_DUPLICATE_STATUSES:
+                return True
+            _recovery_required(exc.workflow_id, status)
         return False
 
     def close(self) -> None:

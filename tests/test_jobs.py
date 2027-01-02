@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from dbos._error import DBOSQueueDeduplicatedError
+from dbos._error import (
+    DBOSBaseException,
+    DBOSQueueDeduplicatedError,
+    DBOSWorkflowIDInUseError,
+)
 
 from forge_bot.config import Settings
 from forge_bot.jobs import (
@@ -45,18 +50,41 @@ def test_missing_delivery_id_uses_body_hash() -> None:
     assert deduplication_id == "issues:" + hashlib.sha256(b"payload").hexdigest()
 
 
+class _FakeWorkflowHandle:
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+    async def get_status(self) -> SimpleNamespace:
+        return SimpleNamespace(status=self.status)
+
+
 class _FakeClient:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        *,
+        workflow_status: str = "SUCCESS",
+        status_error: BaseException | None = None,
+    ) -> None:
         self.error = error
+        self.workflow_status = workflow_status
+        self.status_error = status_error
         self.options: dict[str, Any] | None = None
         self.args: tuple[Any, ...] = ()
         self.destroyed = False
+        self.retrieved_workflow_ids: list[str] = []
 
     async def enqueue_async(self, options, *args):
         self.options = options
         self.args = args
         if self.error is not None:
             raise self.error
+
+    async def retrieve_workflow_async(self, workflow_id: str) -> _FakeWorkflowHandle:
+        self.retrieved_workflow_ids.append(workflow_id)
+        if self.status_error is not None:
+            raise self.status_error
+        return _FakeWorkflowHandle(self.workflow_status)
 
     def destroy(self) -> None:
         self.destroyed = True
@@ -99,3 +127,78 @@ async def test_dedup_error_is_reported_as_duplicate() -> None:
         duplicate = await queue.enqueue("issues", {}, "delivery-1", b"{}")
 
     assert duplicate is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    ["ERROR", "CANCELLED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED", "UNKNOWN"],
+)
+async def test_unacknowledged_duplicate_status_requires_recovery(status: str) -> None:
+    client = _FakeClient(
+        DBOSWorkflowIDInUseError("workflow-1", status, WEBHOOK_WORKFLOW_NAME),
+        workflow_status=status,
+    )
+    with patch("forge_bot.jobs.DBOSClient", return_value=client):
+        queue = DBOSWebhookQueue(_settings())
+        with pytest.raises(RuntimeError, match="requires recovery"):
+            await queue.enqueue("pull_request", {}, "delivery-1", b"{}")
+
+    assert client.retrieved_workflow_ids == ["workflow-1"]
+
+
+@pytest.mark.asyncio
+async def test_dedup_terminal_error_requires_recovery() -> None:
+    client = _FakeClient(
+        DBOSQueueDeduplicatedError("workflow-1", "queue-1", "delivery-1"),
+        workflow_status="ERROR",
+    )
+    with patch("forge_bot.jobs.DBOSClient", return_value=client):
+        queue = DBOSWebhookQueue(_settings())
+        with pytest.raises(RuntimeError, match="requires recovery"):
+            await queue.enqueue("issues", {}, "delivery-1", b"{}")
+
+    assert client.retrieved_workflow_ids == ["workflow-1"]
+
+
+@pytest.mark.asyncio
+async def test_status_lookup_failure_requires_recovery() -> None:
+    client = _FakeClient(
+        DBOSWorkflowIDInUseError("workflow-1", "ERROR", WEBHOOK_WORKFLOW_NAME),
+        status_error=RuntimeError("lookup failed"),
+    )
+    with patch("forge_bot.jobs.DBOSClient", return_value=client):
+        queue = DBOSWebhookQueue(_settings())
+        with pytest.raises(RuntimeError, match="requires recovery"):
+            await queue.enqueue("pull_request", {}, "delivery-1", b"{}")
+
+    assert client.retrieved_workflow_ids == ["workflow-1"]
+
+
+@pytest.mark.asyncio
+async def test_base_exception_during_status_lookup_requires_recovery() -> None:
+    client = _FakeClient(
+        DBOSWorkflowIDInUseError("workflow-1", "ERROR", WEBHOOK_WORKFLOW_NAME),
+        status_error=DBOSBaseException("lookup failed"),
+    )
+    with patch("forge_bot.jobs.DBOSClient", return_value=client):
+        queue = DBOSWebhookQueue(_settings())
+        with pytest.raises(RuntimeError, match="requires recovery"):
+            await queue.enqueue("pull_request", {}, "delivery-1", b"{}")
+
+    assert client.retrieved_workflow_ids == ["workflow-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["SUCCESS", "ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"])
+async def test_acknowledged_duplicate_status_returns_true(status: str) -> None:
+    client = _FakeClient(
+        DBOSWorkflowIDInUseError("workflow-1", status, WEBHOOK_WORKFLOW_NAME),
+        workflow_status=status,
+    )
+    with patch("forge_bot.jobs.DBOSClient", return_value=client):
+        queue = DBOSWebhookQueue(_settings())
+        duplicate = await queue.enqueue("pull_request", {}, "delivery-1", b"{}")
+
+    assert duplicate is True
+    assert client.retrieved_workflow_ids == ["workflow-1"]
